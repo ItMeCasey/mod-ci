@@ -12,18 +12,21 @@ def ourMaven = { repos ->
         credentials { username = imcUser; password = imcPass }
     }
 }
+// Without the login, Google's copy of Maven Central is asked first: GitHub's runners get 429 from Central itself.
+def google = 'https://maven-central.storage-download.googleapis.com/maven2/'
 def isCentral = { repo -> repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && (repo.url.toString().contains('repo.maven.apache.org') || repo.url.toString().contains('repo1.maven.org')) }
 beforeSettings { settings ->
     settings.pluginManagement.repositories {
-        if (ours) ourMaven(delegate)
+        if (ours) ourMaven(delegate) else maven { url = google }
         gradlePluginPortal()
     }
 }
 allprojects {
     buildscript.repositories {
-        if (ours) ourMaven(delegate)
+        if (ours) ourMaven(delegate) else maven { url = google }
     }
     repositories {
+        if (!ours) maven { url = google }
         if (ours) {
             maven {
                 name = 'ItMeCasey mirror'
