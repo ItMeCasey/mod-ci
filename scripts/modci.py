@@ -293,6 +293,9 @@ def multipart(metadata, jar):
 def publish(root, args):
     cfg = config(root)
     project = int(cfg.get("curseforge", {}).get("project_id") or 0)
+    if args.dry_run and not project and not os.environ.get("CURSEFORGE_TOKEN"):
+        print("dry run: this mod has no CurseForge project id or token yet, nothing to check")
+        return
     if not project and not args.dry_run:
         sys.exit("curseforge.project_id is not set in .github/mod.json")
     for target, source in cfg.get("jar_from", {}).items():

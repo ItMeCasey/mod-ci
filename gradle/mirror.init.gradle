@@ -15,13 +15,18 @@ def ourMaven = { repos ->
 // Without the login, Google's copy of Maven Central is asked first: GitHub's runners get 429 from Central itself.
 def google = 'https://maven-central.storage-download.googleapis.com/maven2/'
 def isCentral = { repo -> repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && (repo.url.toString().contains('repo.maven.apache.org') || repo.url.toString().contains('repo1.maven.org')) }
+// Maven Central rate-limits GitHub's runners, so wherever a build or a plugin adds it, Google's copy is used instead.
+def useGoogle = { repos -> repos.configureEach { repo -> if (isCentral(repo)) repo.url = google } }
 beforeSettings { settings ->
+    useGoogle(settings.pluginManagement.repositories)
     settings.pluginManagement.repositories {
         if (ours) ourMaven(delegate) else maven { url = google }
         gradlePluginPortal()
     }
 }
 allprojects {
+    useGoogle(buildscript.repositories)
+    useGoogle(repositories)
     buildscript.repositories {
         if (ours) ourMaven(delegate) else maven { url = google }
     }

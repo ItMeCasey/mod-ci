@@ -61,7 +61,10 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ matrix.java }}
+          # 8 is for Forge's run tasks; the last version listed is the one Gradle runs on.
+          java-version: |
+            8
+            ${{ matrix.java }}
       - name: Plugins and libraries come from our Maven first
         run: |
           mkdir -p ~/.gradle/init.d
