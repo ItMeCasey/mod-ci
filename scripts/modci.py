@@ -486,7 +486,8 @@ def upload_plan(cfg, jars, version, game_versions):
         java = f"Java {default_java(mc)}"
         ids = [resolve(mc), resolve(LOADERS[loader]), resolve("Client"), resolve("Server")]
         ids += [v["id"] for v in game_versions if v["name"] == java][:1]
-        slugs = list(dict.fromkeys(cf.get("requires", []) + cf.get("requires_by_loader", {}).get(loader, [])))
+        slugs = list(dict.fromkeys(cf.get("requires", []) + cf.get("requires_by_loader", {}).get(loader, [])
+                                   + cf.get("requires_by_build", {}).get(f"{loader}-{mc}", [])))
         optional = cf.get("optional_by_build", {}).get(f"{loader}-{mc}", [])
         meta = {"displayName": f"{cfg['name']} {version} ({LOADERS[loader]} {mc})", "gameVersions": ids, "changelogType": "markdown"}
         relations = [{"slug": s, "type": "requiredDependency"} for s in slugs] + [{"slug": s, "type": "optionalDependency"} for s in optional]

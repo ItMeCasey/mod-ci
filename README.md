@@ -26,6 +26,8 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
    `skip` (module names) and `modules` (per-module overrides, such as `{"forge-1.21.1": {"args": ["-PselfTest", "-PdevTools"]}}`).
    `"before_build": ["..."]` runs shell commands in each module folder before Gradle, with `$MODULE`, `$LOADER` and `$MC` set.
    `"jar_from": {"neoforge-1.20.1": "forge-1.20.1"}` uploads one module's jar for another.
+   Under `curseforge`, `"requires_by_build": {"neoforge-26.3": ["arc-effects"]}` adds a required dependency to one loader and Minecraft
+   version only (`optional_by_build` is the same for optional ones).
 
    More options: `"strip_from_jar": "<regex>"` removes matching entries (self-test classes in the main source set) from the player jar;
    `"layout": "versions/mc{mc}/{loader}"` for modules in other folders; `"single": {"java": [21, 25], "tasks": [...]}` for a mod that builds

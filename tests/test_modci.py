@@ -231,6 +231,16 @@ class Repo(unittest.TestCase):
         (dist / "demo-fabric-mc26.3-2099.1.1.jar").write_bytes(b"jar")
         modci.verify(self.root, args)
 
+    def test_requires_by_build(self):
+        cfg = {"id": "demo", "name": "Demo", "curseforge": {"requires": ["core"], "requires_by_build": {"neoforge-26.3": ["effects"]}}}
+        names = ["26.3", "26.2", "Forge", "NeoForge", "Client", "Server", "Java 25"]
+        versions = [{"name": n, "id": i} for i, n in enumerate(names)]
+        jars = [Path(f"demo-{b}-2026.12.2.jar") for b in ["forge-mc26.3", "neoforge-mc26.2", "neoforge-mc26.3"]]
+        plan = modci.upload_plan(cfg, jars, "2026.12.2", versions)
+        slugs = {jar.name: [p["slug"] for p in meta["relations"]["projects"]] for jar, meta in plan}
+        self.assertEqual(slugs, {"demo-forge-mc26.3-2026.12.2.jar": ["core"], "demo-neoforge-mc26.2-2026.12.2.jar": ["core"],
+                                 "demo-neoforge-mc26.3-2026.12.2.jar": ["core", "effects"]})
+
     def test_module_jar_name(self):
         self.assertEqual(modci.module_jar_name({"id": "demo"}, "forge-1.20.1", "2026.12.2"), "demo-forge-mc1.20.1-2026.12.2.jar")
 
