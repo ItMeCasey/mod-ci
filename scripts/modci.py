@@ -299,13 +299,32 @@ def selftest(root, args):
         target.write_text(content)
     for step in cfg.get("before", []):
         subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=folder, check=True)
-    windows = os.name == "nt"
-    wrapper = [str(folder / "gradlew.bat")] if windows else ["bash", str(folder / "gradlew")]
+    wrapper = [str(folder / "gradlew.bat")] if os.name == "nt" else ["bash", str(folder / "gradlew")]
     command = wrapper + [cfg.get("task", "runServer"), "--no-daemon"] + cfg.get("args", [])
     env = {**os.environ, **cfg.get("env", {})}
+    wanted = cfg.get("pass", "SELFTEST DONE failures=0")
+    timeout = int(cfg.get("timeout", 600))
+    for attempt in (1, 2):
+        passed, timed_out, output = run_until(command, folder, env, wanted, timeout)
+        if passed:
+            print(f"SELF TEST PASSED {args.dir}")
+            return
+        # ForgeGradle downloads game assets before it starts the game, and Mojang's server sometimes times out.
+        flaky = "Failed to get asset" in output or "SocketTimeoutException" in output
+        if attempt == 1 and flaky and "SELFTEST" not in output and not timed_out:
+            print("a download timed out before the game started, trying once more in 60s", flush=True)
+            time.sleep(60)
+            continue
+        if timed_out:
+            sys.exit(f"self test for {args.dir} did not print '{wanted}' within {timeout}s")
+        sys.exit(f"self test for {args.dir} ended without printing '{wanted}'")
+
+
+def run_until(command, folder, env, wanted, timeout):
+    """Runs the command until it prints the pass line, a failing SELFTEST DONE, exits or times out."""
+    windows = os.name == "nt"
     proc = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, errors="replace", start_new_session=not windows)
-    wanted = cfg.get("pass", "SELFTEST DONE failures=0")
     finished = threading.Event()
     lines = []
     passed = []
@@ -322,9 +341,7 @@ def selftest(root, args):
         finished.set()
 
     threading.Thread(target=pump, daemon=True).start()
-    timeout = int(cfg.get("timeout", 600))
-    started = time.time()
-    finished.wait(timeout)
+    timed_out = not finished.wait(timeout)
     if proc.poll() is None:
         if windows:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
@@ -333,12 +350,7 @@ def selftest(root, args):
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except ProcessLookupError:
                 pass
-    if passed:
-        print(f"SELF TEST PASSED {args.dir}")
-    elif time.time() - started >= timeout:
-        sys.exit(f"self test for {args.dir} did not print '{wanted}' within {timeout}s")
-    else:
-        sys.exit(f"self test for {args.dir} ended without printing '{wanted}'")
+    return bool(passed), timed_out, "".join(lines)
 
 
 def strip_jar(cfg, jar):

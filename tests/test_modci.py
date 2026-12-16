@@ -120,6 +120,31 @@ class Repo(unittest.TestCase):
         with zipfile.ZipFile(self.root / "dist/demo-neoforge-mc26.3-2026.12.2.jar") as z:
             self.assertEqual(z.namelist(), ["com/x/Mod.class"])
 
+    def run_selftest(self, outputs):
+        path = self.root / ".github/mod.json"
+        cfg = json.loads(path.read_text())
+        cfg["selftest"] = {"task": "runServer"}
+        path.write_text(json.dumps(cfg))
+        calls = []
+        def fake(command, folder, env, wanted, timeout):
+            out = outputs[len(calls)]
+            calls.append(command)
+            return wanted in out, False, out
+        real, sleep = modci.run_until, modci.time.sleep
+        modci.run_until, modci.time.sleep = fake, lambda s: None
+        try:
+            modci.selftest(self.root, argparse.Namespace(dir="neoforge-26.3"))
+        finally:
+            modci.run_until, modci.time.sleep = real, sleep
+        return len(calls)
+
+    def test_selftest_retries_an_asset_timeout(self):
+        self.assertEqual(self.run_selftest(["Failed to get asset: x", "SELFTEST DONE failures=0"]), 2)
+
+    def test_selftest_does_not_retry_a_real_failure(self):
+        with self.assertRaises(SystemExit):
+            self.run_selftest(["SELFTEST FAIL chest\nSELFTEST DONE failures=1", "SELFTEST DONE failures=0"])
+
     def test_upload_plan(self):
         names = ["26.3", "Fabric", "NeoForge", "Client", "Server", "Java 25"]
         versions = [{"name": n, "id": i} for i, n in enumerate(names)]
