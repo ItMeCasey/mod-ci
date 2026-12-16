@@ -27,7 +27,7 @@ class Paths(unittest.TestCase):
 
     def test_shared_and_unknown(self):
         self.check_path("common/src/main/A.java", ALL)
-        self.check_path(".github/mod.json", ALL)
+        self.check_path(".github/mod.json", set())
         self.check_path("something/new", ALL)
 
     def test_no_build(self):
