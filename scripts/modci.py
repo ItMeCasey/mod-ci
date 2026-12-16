@@ -460,6 +460,12 @@ def request(url, data=None, headers=None):
         sys.exit(f"CurseForge answered {error.code} for {url}: {error.read().decode('utf-8', 'replace')[:500]}")
 
 
+def minecraft_versions(game_versions, version_types):
+    """CurseForge has other products' versions under the same names (26.4), so a version number must be of a Minecraft type."""
+    types = {t["id"] for t in version_types if t["slug"].startswith("minecraft-")}
+    return [v for v in game_versions if not re.fullmatch(r"\d+(?:\.\d+)+", v["name"]) or v["gameVersionTypeID"] in types]
+
+
 def upload_plan(cfg, jars, version, game_versions):
     def resolve(name):
         for v in game_versions:
@@ -514,7 +520,14 @@ def publish(root, args):
             if not src.is_file():
                 sys.exit(f"{target} ships {source}'s jar, so both must be released together at {args.version}")
             shutil.copy(src, dst)
-    items = upload_plan(cfg, list(Path(args.jars).glob("*.jar")), args.version, request(f"{API}/game/versions"))
+    known = minecraft_versions(request(f"{API}/game/versions"), request(f"{API}/game/version-types"))
+    items = upload_plan(cfg, list(Path(args.jars).glob("*.jar")), args.version, known)
+    # files that got through before an upload run failed, so that running it again does not upload them twice
+    done = set(cfg.get("curseforge", {}).get("already_uploaded", {}).get(args.version, []))
+    for jar, _ in items:
+        if jar.name in done:
+            print(f"skipping {jar.name}: listed in already_uploaded")
+    items = [(jar, meta) for jar, meta in items if jar.name not in done]
     changelog = Path(args.changelog).read_text(encoding="utf-8")
     for jar, meta in items:
         meta.update(changelog=changelog, releaseType=args.release_type)

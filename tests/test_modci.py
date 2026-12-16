@@ -154,6 +154,12 @@ class Repo(unittest.TestCase):
         self.assertEqual([p["slug"] for p in plan[0][1]["relations"]["projects"]], ["barely-core", "fabric-api"])
         self.assertEqual([p["slug"] for p in plan[1][1]["relations"]["projects"]], ["barely-core"])
 
+    def test_minecraft_versions_skip_other_products(self):
+        versions = [{"name": "26.4", "id": 1, "gameVersionTypeID": 9}, {"name": "26.4", "id": 2, "gameVersionTypeID": 7},
+                    {"name": "Fabric", "id": 3, "gameVersionTypeID": 5}]
+        types = [{"id": 9, "slug": "bukkit"}, {"id": 7, "slug": "minecraft-26-4"}, {"id": 5, "slug": "modloader"}]
+        self.assertEqual([v["id"] for v in modci.minecraft_versions(versions, types)], [2, 3])
+
     def test_module_jar_name(self):
         self.assertEqual(modci.module_jar_name({"id": "demo"}, "forge-1.20.1", "2026.12.2"), "demo-forge-mc1.20.1-2026.12.2.jar")
 
