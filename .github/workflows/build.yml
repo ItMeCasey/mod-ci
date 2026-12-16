@@ -68,18 +68,18 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: jdkfile
-          jdkFile: ${{ steps.jdks.outputs.file_a }}
+          jdk-file: ${{ steps.jdks.outputs.file_a }}
           java-version: ${{ steps.jdks.outputs.version_a }}
       - if: steps.jdks.outputs.file_b != ''
         uses: actions/setup-java@v5
         with:
           distribution: jdkfile
-          jdkFile: ${{ steps.jdks.outputs.file_b }}
+          jdk-file: ${{ steps.jdks.outputs.file_b }}
           java-version: ${{ steps.jdks.outputs.version_b }}
       - uses: actions/setup-java@v5
         with:
           distribution: jdkfile
-          jdkFile: ${{ steps.jdks.outputs.file_main }}
+          jdk-file: ${{ steps.jdks.outputs.file_main }}
           java-version: ${{ steps.jdks.outputs.version_main }}
       - name: Plugins and libraries come from our Maven first
         run: |

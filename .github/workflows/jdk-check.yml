@@ -49,7 +49,7 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: jdkfile
-          jdkFile: ${{ steps.java25.outputs.file }}
+          jdk-file: ${{ steps.java25.outputs.file }}
           java-version: ${{ steps.java25.outputs.version }}
       - name: Test-build a mod on the new JDK
         if: steps.diff.outputs.tag
