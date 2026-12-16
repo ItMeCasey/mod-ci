@@ -3,7 +3,7 @@
 name: publish JDKs
 on:
   push:
-    branches: [jdk-cache]
+    branches: [main]
     paths: [gradle/jdks.json, .github/workflows/publish-jdks.yml]
   workflow_dispatch:
 permissions:
