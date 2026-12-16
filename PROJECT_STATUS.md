@@ -13,6 +13,7 @@ Spend: none
 
 ## Migration
 - [x] 20 mods with <loader>-<minecraft> module folders (w:5)
-- [ ] AeroFlux, BEI, SMWTI, Skyblock Resources (versions/ folder layout) (w:3)
-- [ ] BarelyCore (own Maven rules) and BarelyPowered (nested Barely Cables jar) (w:3)
-- [ ] 8 single-build mods: BarelyBuildingWand, BarelyTethered, Control+F, SlabAnything, SmootherFont, TechLights, ThoroughEnderStorage, Torches Remastered (w:4)
+- [x] AeroFlux, BEI, SMWTI, Skyblock Resources (versions/ folder layout) (w:3)
+- [x] BarelyCore (API check, API list) and BarelyPowered (nested Barely Cables jar) (w:3)
+- [x] 8 single-build mods (w:4)
+- [x] Self-test classes kept out of the player jars of the six mods that shipped them (w:2)
