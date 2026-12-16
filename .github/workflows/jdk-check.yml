@@ -1,0 +1,79 @@
+# Weekly: are there newer Temurin builds than the ones pinned? If so publish them, try them on a real mod and propose the bump.
+name: jdk-check
+on:
+  schedule:
+    - cron: '23 9 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: diff
+        run: |
+          changes=$(python3 -I scripts/modci.py jdk-update)
+          if [ -z "$changes" ]; then echo "The pinned JDKs are Temurin's latest."; exit 0; fi
+          tag=$(jq -r .release gradle/jdks.json)
+          if git ls-remote --exit-code origin "refs/heads/$tag" >/dev/null; then echo "$tag is already proposed."; exit 0; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          { echo "changes<<EOF"; echo "$changes"; echo EOF; } >> "$GITHUB_OUTPUT"
+      - name: Download and verify
+        if: steps.diff.outputs.tag
+        run: |
+          mkdir "$RUNNER_TEMP/jdks"
+          jq -r '.jdks[] | [.file, .sha256, .upstream] | @tsv' gradle/jdks.json | while IFS=$'\t' read -r file sum url; do
+            curl -sfL --retry 3 -o "$RUNNER_TEMP/jdks/$file" "$url"
+            echo "$sum  $RUNNER_TEMP/jdks/$file" | sha256sum -c -
+            mkdir "$RUNNER_TEMP/unpack" && tar -xzf "$RUNNER_TEMP/jdks/$file" -C "$RUNNER_TEMP/unpack" --strip-components=1
+            "$RUNNER_TEMP/unpack/bin/java" -version
+            rm -rf "$RUNNER_TEMP/unpack"
+          done
+      - name: Check out a mod to try them on
+        if: steps.diff.outputs.tag
+        uses: actions/checkout@v5
+        with:
+          repository: ItMeCasey/VoidFactoryIdle
+          path: trial
+      - id: java25
+        if: steps.diff.outputs.tag
+        run: |
+          echo "file=$RUNNER_TEMP/jdks/$(jq -r '.jdks["25"].file' gradle/jdks.json)" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r '.jdks["25"].version' gradle/jdks.json)" >> "$GITHUB_OUTPUT"
+      - if: steps.diff.outputs.tag
+        uses: actions/setup-java@v5
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ steps.java25.outputs.file }}
+          java-version: ${{ steps.java25.outputs.version }}
+      - name: Test-build a mod on the new JDK
+        if: steps.diff.outputs.tag
+        working-directory: trial/neoforge-26.2
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp "$GITHUB_WORKSPACE/gradle/mirror.init.gradle" ~/.gradle/init.d/
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+      - name: Publish the JDKs and propose the bump
+        if: steps.diff.outputs.tag
+        env:
+          TAG: ${{ steps.diff.outputs.tag }}
+          CHANGES: ${{ steps.diff.outputs.changes }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" "$RUNNER_TEMP"/jdks/* --latest=false --title "$TAG" \
+            --notes "Eclipse Temurin JDKs for Linux x64, unmodified, mirrored for CI. Source and license: https://adoptium.net"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$TAG"
+          git commit -m "Update the pinned JDKs ($TAG)" gradle/jdks.json
+          git push origin "$TAG"
+          body=$(printf 'Temurin has newer builds. Checksums verified, and VoidFactoryIdle builds on the new Java 25.\n\n%s\n\nAfter merging, tag a new mod-ci version and bump the mods that should use it.' "$CHANGES")
+          gh pr create --head "$TAG" --title "Update the pinned JDKs ($TAG)" --body "$body" \
+            || gh issue create --title "Newer JDKs are ready ($TAG)" --body "$body
+
+          Actions is not allowed to open pull requests here, so open it from: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$TAG?expand=1"

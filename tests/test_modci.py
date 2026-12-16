@@ -34,6 +34,11 @@ class Paths(unittest.TestCase):
         for p in ["docs/a.md", "README.md", "PROJECT_STATUS.md", "branding/icon.png", ".github/workflows/build.yml", "LICENSE"]:
             self.check_path(p, set())
 
+    def test_jdks_for(self):
+        self.assertEqual(modci.jdks_for("forge", 25), ["8", "25"])
+        self.assertEqual(modci.jdks_for("neoforge", 21), ["21"])
+        self.assertEqual(modci.jdks_for("fabric", 17), ["17"])
+
     def test_java(self):
         self.assertEqual([modci.default_java(v) for v in ["1.20.1", "1.21.1", "26.3"]], [17, 21, 25])
 

@@ -7,6 +7,8 @@ that hold a gradle.properties, so a new port is picked up without touching CI.
   modci.py plan build --before SHA --sha SHA     modules whose code changed
   modci.py plan release --tag v2026.12.1         modules whose own mod_version equals the tag
   modci.py selftest DIR                          boot the module's headless self test
+  modci.py jdks DIR CACHE                        fetch the pinned JDKs a module needs (gradle/jdks.json) and report their paths
+  modci.py jdk-update                            rewrite gradle/jdks.json if Temurin has newer builds; prints what changed
   modci.py collect DIR OUT                       copy the module's shippable jar to OUT under its release name
   modci.py maven JARS --version V [--dry-run]    put the release jars on our private Maven as com.itmecasey:<id>:<mc>-<loader>-<V>
   modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run]
@@ -114,6 +116,64 @@ def prebuild(root, args):
     env = {**os.environ, "MODULE": args.dir, "LOADER": loader, "MC": mc}
     for step in config(root).get("before_build", []):
         subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=root / args.dir, env=env, check=True)
+
+
+JDKS = Path(__file__).resolve().parents[1] / "gradle" / "jdks.json"
+
+
+def jdks_for(loader, main):
+    # Forge's run tasks need Java 8 next to the module's own JDK.
+    return (["8"] if loader == "forge" else []) + [str(main)]
+
+
+def jdks(root, args):
+    pinned = json.loads(JDKS.read_text(encoding="utf-8"))
+    loader, mc = MODULE_NAME.match(args.dir).groups()
+    main_major = str(config(root).get("java", {}).get(args.dir, default_java(mc)))
+    cache = Path(args.cache).expanduser()
+    cache.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for major in jdks_for(loader, main_major):
+        entry = pinned["jdks"].get(major)
+        if not entry:
+            sys.exit(f"Java {major} is not pinned in mod-ci's gradle/jdks.json")
+        target = cache / entry["file"]
+        if not target.is_file():
+            url = f"https://github.com/ItMeCasey/mod-ci/releases/download/{pinned['release']}/{entry['file']}"
+            print(f"downloading {url}", flush=True)
+            subprocess.run(["curl", "-sfL", "--retry", "3", "-o", str(target), url], check=True)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != entry["sha256"]:
+            target.unlink()
+            sys.exit(f"{entry['file']} does not match its pinned checksum")
+        key = "8" if major == "8" and major != main_major else "main"
+        out[f"file_{key}"], out[f"version_{key}"] = str(target), entry["version"]
+    lines = [f"{k}={v}" for k, v in out.items()]
+    print("\n".join(lines))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+
+def jdk_update(root, args):
+    pinned = json.loads(JDKS.read_text(encoding="utf-8"))
+    changes = []
+    for major, entry in pinned["jdks"].items():
+        url = f"https://api.adoptium.net/v3/assets/latest/{major}/hotspot?os=linux&architecture=x64&image_type=jdk&vendor=eclipse"
+        latest = json.loads(subprocess.check_output(["curl", "-sfL", "--retry", "3", url]))[0]
+        pkg, v = latest["binary"]["package"], latest["version"]
+        if pkg["checksum"] == entry["sha256"]:
+            continue
+        new = {"version": f"{v['major']}.{v['minor']}.{v['security']}+{v['build']}", "file": pkg["name"], "sha256": pkg["checksum"], "upstream": pkg["link"]}
+        changes.append(f"Java {major}: {entry['file']} -> {new['file']}")
+        pinned["jdks"][major] = new
+    if changes:
+        stem, n = pinned["release"].rsplit(".", 1)
+        today = time.gmtime()
+        month = f"jdks-{today.tm_year}.{today.tm_mon}"
+        pinned["release"] = f"{month}.{int(n) + 1 if stem == month else 1}"
+        JDKS.write_text(json.dumps(pinned, indent=2) + "\n", encoding="utf-8")
+    for line in changes:
+        print(line)
 
 
 def plan(root, args):
@@ -392,6 +452,10 @@ def main(argv=None):
     p.add_argument("dir")
     p = sub.add_parser("selftest")
     p.add_argument("dir")
+    p = sub.add_parser("jdks")
+    p.add_argument("dir")
+    p.add_argument("cache")
+    sub.add_parser("jdk-update")
     p = sub.add_parser("collect")
     p.add_argument("dir")
     p.add_argument("out")
@@ -406,7 +470,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "collect": collect, "maven": maven, "publish": publish}[args.command](args.root.resolve(), args)
+    {"check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

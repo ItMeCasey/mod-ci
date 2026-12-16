@@ -40,6 +40,12 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
   there is never overwritten. `"maven": false` in `mod.json` switches it off.
 - **Manual release run:** tick `dry_run` to check the upload plan against CurseForge without uploading.
 
+## JDKs
+
+CI builds on the exact Temurin builds pinned in `gradle/jdks.json`, served from this repo's `jdks-*` releases and cached between runs.
+Every Monday `jdk-check` compares them with Temurin's latest; if there is something newer it publishes it, test-builds a mod on it
+and opens a pull request (or an issue with the branch link). Nothing changes until that is merged and a new mod-ci tag is pushed.
+
 ## Changing it
 
 Run `python -m unittest discover -s tests`, push, tag the next `vYYYY.M.n`, then bump the tag in the mods that should get it.

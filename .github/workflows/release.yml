@@ -58,13 +58,25 @@ jobs:
           repository: ItMeCasey/mod-ci
           ref: ${{ inputs.ci_ref }}
           path: .mod-ci
+      - uses: actions/cache@v4
+        with:
+          path: ~/imc-jdks
+          key: jdks-${{ hashFiles('.mod-ci/gradle/jdks.json') }}-${{ matrix.loader == 'forge' && '8-' || '' }}${{ matrix.java }}
+      - name: Pinned JDKs
+        id: jdks
+        run: python3 -I .mod-ci/scripts/modci.py jdks "${{ matrix.dir }}" ~/imc-jdks
+      # Java 8 is for Forge's run tasks. It goes first: the last JDK set up is the one Gradle runs on.
+      - if: steps.jdks.outputs.file_8 != ''
+        uses: actions/setup-java@v5
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ steps.jdks.outputs.file_8 }}
+          java-version: ${{ steps.jdks.outputs.version_8 }}
       - uses: actions/setup-java@v5
         with:
-          distribution: temurin
-          # 8 is for Forge's run tasks; the last version listed is the one Gradle runs on.
-          java-version: |
-            8
-            ${{ matrix.java }}
+          distribution: jdkfile
+          jdkFile: ${{ steps.jdks.outputs.file_main }}
+          java-version: ${{ steps.jdks.outputs.version_main }}
       - name: Plugins and libraries come from our Maven first
         run: |
           mkdir -p ~/.gradle/init.d
