@@ -210,6 +210,8 @@ def collect(root, args):
     version = mod_version(root, args.dir)
     skip = re.compile(r"-(sources|dev|api|javadoc|slim|dev-shadow)\.jar$")
     jars = [p for p in libs.glob("*.jar") if not skip.search(p.name) and version in p.name]
+    if len(jars) > 1:  # some builds also make a fat "-all" jar; the plain one ships
+        jars = [p for p in jars if not p.name.endswith("-all.jar")] or jars
     if len(jars) != 1:
         sys.exit(f"expected one shippable jar at version {version} in {libs}, found {[p.name for p in jars]}")
     with zipfile.ZipFile(jars[0]) as z:
