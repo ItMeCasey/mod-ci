@@ -99,6 +99,12 @@ def mod_version(root, module):
     return m.group(1) if m else None
 
 
+def check(root, args):
+    for step in config(root).get("checks", []):
+        print(f"+ {step}", flush=True)
+        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=root, check=True)
+
+
 def plan(root, args):
     cfg = config(root)
     mods = modules(root, cfg)
@@ -146,7 +152,15 @@ def selftest(root, args):
     run.mkdir(exist_ok=True)
     shutil.rmtree(run / "world", ignore_errors=True)
     (run / "eula.txt").write_text("eula=true\n")
-    (run / "server.properties").write_text("online-mode=false\nlevel-type=minecraft\\:flat\nspawn-protection=0\nmax-tick-time=-1\nserver-port=0\n")
+    props = {"online-mode": "false", "level-type": "minecraft\\:flat", "spawn-protection": "0", "max-tick-time": "-1", "server-port": "0"}
+    props.update(cfg.get("server_properties", {}))
+    (run / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in props.items()))
+    for name, content in cfg.get("files", {}).items():
+        target = run / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    for step in cfg.get("before", []):
+        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=folder, check=True)
     windows = os.name == "nt"
     wrapper = [str(folder / "gradlew.bat")] if windows else ["bash", str(folder / "gradlew")]
     command = wrapper + [cfg.get("task", "runServer"), "--no-daemon"] + cfg.get("args", [])
@@ -285,6 +299,7 @@ def main(argv=None):
     p.add_argument("--before", default="")
     p.add_argument("--sha", default="HEAD")
     p.add_argument("--tag", default="")
+    sub.add_parser("check")
     p = sub.add_parser("selftest")
     p.add_argument("dir")
     p = sub.add_parser("collect")
@@ -297,7 +312,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"plan": plan, "selftest": selftest, "collect": collect, "publish": publish}[args.command](args.root.resolve(), args)
+    {"check": check, "plan": plan, "selftest": selftest, "collect": collect, "publish": publish}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

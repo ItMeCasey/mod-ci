@@ -31,6 +31,8 @@ jobs:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           SHA: ${{ github.sha }}
         run: python3 -I .mod-ci/scripts/modci.py plan build --before "$BEFORE" --sha "$SHA"
+      - name: The mod's own checks
+        run: python3 -I .mod-ci/scripts/modci.py check
       - name: Barely Core is used, not rewritten
         run: |
           if [ -f scripts/check_core_usage.py ]; then python3 scripts/check_core_usage.py; fi
@@ -44,6 +46,7 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
     env:
+      GH_TOKEN: ${{ github.token }}
       IMC_MAVEN_USER: ${{ secrets.IMC_MAVEN_USER }}
       IMC_MAVEN_PASSWORD: ${{ secrets.IMC_MAVEN_PASSWORD }}
     steps:

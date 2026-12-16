@@ -21,6 +21,10 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
    }
    ```
 
+   Optional: `"checks": ["python scripts/validate.py"]` runs before any build, `"java": {"forge-1.20.1": 17}` overrides a module's JDK,
+   and `selftest` also takes `before` (shell commands run in the module folder), `files` (written under `run/`), `server_properties`
+   and `skip` (module names).
+
    Leave `selftest` out if the mod has none. The self test passes when the server prints `SELFTEST DONE failures=0`.
 3. Two caller workflows, pinned to a tag of this repo (see `templates/`).
 4. Repository secrets `CURSEFORGE_TOKEN`, `IMC_MAVEN_USER`, `IMC_MAVEN_PASSWORD`.

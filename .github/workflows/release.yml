@@ -33,6 +33,8 @@ jobs:
           repository: ItMeCasey/mod-ci
           ref: ${{ inputs.ci_ref }}
           path: .mod-ci
+      - name: The mod's own checks
+        run: python3 -I .mod-ci/scripts/modci.py check
       - id: plan
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -46,6 +48,7 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
     env:
+      GH_TOKEN: ${{ github.token }}
       IMC_MAVEN_USER: ${{ secrets.IMC_MAVEN_USER }}
       IMC_MAVEN_PASSWORD: ${{ secrets.IMC_MAVEN_PASSWORD }}
     steps:
