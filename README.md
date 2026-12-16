@@ -29,13 +29,15 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
 
    Leave `selftest` out if the mod has none. The self test passes when the server prints `SELFTEST DONE failures=0`.
 3. Two caller workflows, pinned to a tag of this repo (see `templates/`).
-4. Repository secrets `CURSEFORGE_TOKEN`, `IMC_MAVEN_USER`, `IMC_MAVEN_PASSWORD`.
+4. Repository secrets `CURSEFORGE_TOKEN`, `IMC_MAVEN_USER`, `IMC_MAVEN_PASSWORD`, `MAVEN_SSH_KEY`, `MAVEN_SSH_TARGET`, `MAVEN_SSH_KNOWN_HOSTS`.
 
 ## What it does
 
 - **Push or pull request:** builds, unit-tests and self-tests only the modules whose code changed. Docs and branding changes build nothing.
 - **Tag `v<version>`:** builds the modules whose `mod_version` equals the tag, makes a GitHub prerelease and uploads
   `<id>-<loader>-mc<minecraft>-<version>.jar` for each to CurseForge as beta.
+- **The same tag** also puts each jar on our private Maven as `com.itmecasey:<id>:<minecraft>-<loader>-<version>`. A version already
+  there is never overwritten. `"maven": false` in `mod.json` switches it off.
 - **Manual release run:** tick `dry_run` to check the upload plan against CurseForge without uploading.
 
 ## Changing it

@@ -8,9 +8,12 @@ that hold a gradle.properties, so a new port is picked up without touching CI.
   modci.py plan release --tag v2026.12.1         modules whose own mod_version equals the tag
   modci.py selftest DIR                          boot the module's headless self test
   modci.py collect DIR OUT                       copy the module's shippable jar to OUT under its release name
+  modci.py maven JARS --version V [--dry-run]    put the release jars on our private Maven as com.itmecasey:<id>:<mc>-<loader>-<V>
   modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run]
 """
 import argparse
+import hashlib
+import io
 import json
 import os
 import re
@@ -18,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -313,6 +317,64 @@ def publish(root, args):
         print(f"uploaded {jar.name} as file id {result.get('id')}")
 
 
+def maven_files(artifact, version, jar):
+    name = f"{artifact}-{version}"
+    pom = ('<?xml version="1.0" encoding="UTF-8"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+           '  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.itmecasey</groupId>\n'
+           f'  <artifactId>{artifact}</artifactId>\n  <version>{version}</version>\n</project>\n').encode()
+    files = {}
+    for ext, data in (("jar", jar), ("pom", pom)):
+        files[f"{name}.{ext}"] = data
+        files[f"{name}.{ext}.sha1"] = hashlib.sha1(data).hexdigest().encode()
+        files[f"{name}.{ext}.md5"] = hashlib.md5(data).hexdigest().encode()
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for filename, data in files.items():
+            info = tarfile.TarInfo(filename)
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def ssh(command, data=None):
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]
+    if os.environ.get("MAVEN_SSH_KEY_FILE"):
+        cmd += ["-i", os.environ["MAVEN_SSH_KEY_FILE"], "-o", "IdentitiesOnly=yes"]
+    return subprocess.run(cmd + [os.environ["MAVEN_SSH_TARGET"], command], input=data, capture_output=True, timeout=600)
+
+
+def maven(root, args):
+    cfg = config(root)
+    if cfg.get("maven") is False:
+        print("Maven upload is switched off in mod.json")
+        return
+    artifact = cfg.get("maven", {}).get("artifact", cfg["id"])
+    pattern = re.compile(rf"^{re.escape(cfg['id'])}-(fabric|forge|neoforge)-mc(\d+(?:\.\d+)+)-{re.escape(args.version)}\.jar$")
+    jars = sorted(Path(args.jars).glob("*.jar"))
+    if not jars:
+        sys.exit("there are no jars to put on the Maven")
+    for jar in jars:
+        m = pattern.match(jar.name)
+        if not m:
+            sys.exit(f"{jar.name} is not named {cfg['id']}-<loader>-mc<minecraft>-{args.version}.jar")
+        version = f"{m.group(2)}-{m.group(1)}-{args.version}"
+        print(f"com.itmecasey:{artifact}:{version}")
+        if args.dry_run:
+            continue
+        out = ssh(f"exists {artifact} {version}")
+        if out.returncode != 0:
+            sys.exit(f"the Maven server refused {artifact}: {out.stderr.decode(errors='replace')[:300]}")
+        if out.stdout.decode().strip() == "yes":
+            print("  already on the server, left as it is")
+            continue
+        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes()))
+        if done.returncode != 0:
+            sys.exit(f"  upload failed: {done.stderr.decode(errors='replace')[:300]}")
+        print("  uploaded")
+    if args.dry_run:
+        print("dry run: nothing put on the Maven")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", type=Path, default=Path.cwd())
@@ -330,6 +392,10 @@ def main(argv=None):
     p = sub.add_parser("collect")
     p.add_argument("dir")
     p.add_argument("out")
+    p = sub.add_parser("maven")
+    p.add_argument("jars")
+    p.add_argument("--version", required=True)
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("publish")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
@@ -337,7 +403,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "collect": collect, "publish": publish}[args.command](args.root.resolve(), args)
+    {"check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "collect": collect, "maven": maven, "publish": publish}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

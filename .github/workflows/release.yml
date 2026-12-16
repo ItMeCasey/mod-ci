@@ -121,6 +121,26 @@ jobs:
         run: |
           name=$(python3 -c 'import json; print(json.load(open(".github/mod.json"))["name"])')
           gh release create "$GITHUB_REF_NAME" dist/*.jar --title "$name $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
+      - name: Our Maven
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run
+        env:
+          MAVEN_SSH_KEY: ${{ secrets.MAVEN_SSH_KEY }}
+          MAVEN_SSH_TARGET: ${{ secrets.MAVEN_SSH_TARGET }}
+          MAVEN_SSH_KNOWN_HOSTS: ${{ secrets.MAVEN_SSH_KNOWN_HOSTS }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          if [ -z "$DRY" ]; then
+            if [ -z "$MAVEN_SSH_KEY" ] || [ -z "$MAVEN_SSH_TARGET" ] || [ -z "$MAVEN_SSH_KNOWN_HOSTS" ]; then
+              echo "::warning::The MAVEN_SSH_* secrets are not set, so these jars are not on our Maven."
+              exit 0
+            fi
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$MAVEN_SSH_KEY" > ~/.ssh/maven_key && chmod 600 ~/.ssh/maven_key
+            printf '%s\n' "$MAVEN_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            export MAVEN_SSH_KEY_FILE=~/.ssh/maven_key
+          fi
+          python3 -I .mod-ci/scripts/modci.py maven dist --version "$VERSION" $DRY
       - name: CurseForge
         if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run
         env:

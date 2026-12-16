@@ -92,6 +92,21 @@ class Repo(unittest.TestCase):
     def test_module_jar_name(self):
         self.assertEqual(modci.module_jar_name({"id": "demo"}, "forge-1.20.1", "2026.12.2"), "demo-forge-mc1.20.1-2026.12.2.jar")
 
+    def test_maven_upload(self):
+        dist = self.root / "dist"
+        dist.mkdir()
+        (dist / "demo-neoforge-mc26.3-2026.12.2.jar").write_bytes(b"jar")
+        calls = []
+        def fake(command, data=None):
+            calls.append(command)
+            return subprocess.CompletedProcess([], 0, b"no", b"")
+        real, modci.ssh = modci.ssh, fake
+        try:
+            modci.maven(self.root, argparse.Namespace(jars=str(dist), version="2026.12.2", dry_run=False))
+        finally:
+            modci.ssh = real
+        self.assertEqual(calls, ["exists demo 26.3-neoforge-2026.12.2", "put demo 26.3-neoforge-2026.12.2"])
+
     def test_upload_plan_refuses_foreign_jar(self):
         with self.assertRaises(SystemExit):
             modci.upload_plan(modci.config(self.root), [Path("other.jar")], "2026.12.2", [])
