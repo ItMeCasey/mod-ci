@@ -8,7 +8,15 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  actions: write
 jobs:
+  keep-scheduled:
+    # GitHub switches off scheduled workflows after 60 days without repository activity. Re-enabling it every week resets that.
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/jdk-check.yml/enable"
   check:
     runs-on: ubuntu-latest
     env:
