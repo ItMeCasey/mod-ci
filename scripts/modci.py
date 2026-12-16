@@ -105,6 +105,13 @@ def check(root, args):
         subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=root, check=True)
 
 
+def prebuild(root, args):
+    loader, mc = MODULE_NAME.match(args.dir).groups()
+    env = {**os.environ, "MODULE": args.dir, "LOADER": loader, "MC": mc}
+    for step in config(root).get("before_build", []):
+        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=root / args.dir, env=env, check=True)
+
+
 def plan(root, args):
     cfg = config(root)
     mods = modules(root, cfg)
@@ -208,7 +215,7 @@ def collect(root, args):
     cfg = config(root)
     libs = root / args.dir / "build" / "libs"
     version = mod_version(root, args.dir)
-    skip = re.compile(r"-(sources|dev|api|javadoc|slim|dev-shadow)\.jar$")
+    skip = re.compile(r"-(sources|dev|api|javadoc|slim|dev-shadow)\.jar$|-api-")
     jars = [p for p in libs.glob("*.jar") if not skip.search(p.name) and version in p.name]
     if len(jars) > 1:  # some builds also make a fat "-all" jar; the plain one ships
         jars = [p for p in jars if not p.name.endswith("-all.jar")] or jars
@@ -316,6 +323,8 @@ def main(argv=None):
     p.add_argument("--sha", default="HEAD")
     p.add_argument("--tag", default="")
     sub.add_parser("check")
+    p = sub.add_parser("prebuild")
+    p.add_argument("dir")
     p = sub.add_parser("selftest")
     p.add_argument("dir")
     p = sub.add_parser("collect")
@@ -328,7 +337,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"check": check, "plan": plan, "selftest": selftest, "collect": collect, "publish": publish}[args.command](args.root.resolve(), args)
+    {"check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "collect": collect, "publish": publish}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

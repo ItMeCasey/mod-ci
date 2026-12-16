@@ -24,6 +24,7 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
    Optional: `"checks": ["python scripts/validate.py"]` runs before any build, `"java": {"forge-1.20.1": 17}` overrides a module's JDK,
    and `selftest` also takes `before` (shell commands run in the module folder), `files` (written under `run/`), `server_properties`
    `skip` (module names) and `modules` (per-module overrides, such as `{"forge-1.21.1": {"args": ["-PselfTest", "-PdevTools"]}}`).
+   `"before_build": ["..."]` runs shell commands in each module folder before Gradle, with `$MODULE`, `$LOADER` and `$MC` set.
    `"jar_from": {"neoforge-1.20.1": "forge-1.20.1"}` uploads one module's jar for another.
 
    Leave `selftest` out if the mod has none. The self test passes when the server prints `SELFTEST DONE failures=0`.

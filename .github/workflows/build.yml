@@ -64,11 +64,16 @@ jobs:
         run: |
           mkdir -p ~/.gradle/init.d
           cp .mod-ci/gradle/mirror.init.gradle ~/.gradle/init.d/
+          # Some loaders launch or compile with another JDK than the one Gradle runs on; the runner has them all.
+          echo "org.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_11_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64" >> ~/.gradle/gradle.properties
+      - name: The mod's own preparation
+        run: python3 -I .mod-ci/scripts/modci.py prebuild "${{ matrix.dir }}"
       - name: Build and unit tests
         working-directory: ${{ matrix.dir }}
         run: |
           chmod +x gradlew
-          ./gradlew build --no-daemon
+          # Maven Central and the loaders' servers sometimes refuse GitHub's runners for a minute, so a failed build is retried once.
+          ./gradlew build --no-daemon || { sleep 60; ./gradlew build --no-daemon; }
       - name: Collect the jar
         run: python3 -I .mod-ci/scripts/modci.py collect "${{ matrix.dir }}" dist
       - name: Headless self test
