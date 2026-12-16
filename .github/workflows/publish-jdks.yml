@@ -1,0 +1,27 @@
+# Copies the JDKs pinned in gradle/jdks.json from Adoptium into a release of this repo, after checking each checksum.
+# To move to new JDK builds: edit jdks.json with a new "release" name, push, run this, then tag mod-ci.
+name: publish JDKs
+on:
+  push:
+    branches: [jdk-cache]
+    paths: [gradle/jdks.json, .github/workflows/publish-jdks.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(jq -r .release gradle/jdks.json)
+          mkdir jdks
+          jq -r '.jdks[] | [.file, .sha256, .upstream] | @tsv' gradle/jdks.json | while IFS=$'\t' read -r file sum url; do
+            curl -sfL --retry 3 -o "jdks/$file" "$url"
+            echo "$sum  jdks/$file" | sha256sum -c -
+          done
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag already exists; release assets are never replaced"; exit 0; fi
+          gh release create "$tag" jdks/* --target "$GITHUB_SHA" --latest=false --title "$tag" \
+            --notes "Eclipse Temurin JDKs for Linux x64, unmodified, mirrored for CI. Source and license: https://adoptium.net"
