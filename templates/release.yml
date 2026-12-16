@@ -14,9 +14,13 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: Print the CurseForge upload plan, uploading nothing
+        description: Print the CurseForge upload plan, building and uploading nothing
         type: boolean
         default: false
+      from_release:
+        description: 'Upload the jars of this existing release tag without building (for example v2026.12.2)'
+        type: string
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -27,4 +31,5 @@ jobs:
       release_type: ${{ inputs.release_type || 'beta' }}
       publish: ${{ inputs.publish || false }}
       dry_run: ${{ inputs.dry_run || false }}
+      from_release: ${{ inputs.from_release || '' }}
     secrets: inherit

@@ -43,7 +43,10 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
   `<id>-<loader>-mc<minecraft>-<version>.jar` for each to CurseForge as beta.
 - **The same tag** also puts each jar on our private Maven as `com.itmecasey:<id>:<minecraft>-<loader>-<version>`. A version already
   there is never overwritten. `"maven": false` in `mod.json` switches it off.
-- **Manual release run:** tick `dry_run` to check the upload plan against CurseForge without uploading.
+- **Manual release run:** tick `dry_run` to check the upload plan against CurseForge without building or uploading. Put a tag in
+  `from_release` to upload the jars already on that GitHub release, without building them again (add `dry_run` to only look).
+- **A failed upload run can just be run again:** each file that reaches CurseForge is recorded in the GitHub release's notes (as an
+  HTML comment) and skipped next time. The CurseForge game version ids are resolved before the builds start.
 
 ## JDKs
 

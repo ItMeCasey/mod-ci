@@ -1,5 +1,6 @@
 # Shared release for ItMeCasey Studios mods. A v<version> tag builds and self-tests the modules whose mod_version equals the tag,
-# publishes a GitHub prerelease and uploads one jar per loader and Minecraft version to CurseForge as beta.
+# publishes a GitHub prerelease and uploads one jar per loader and Minecraft version to CurseForge as beta. The CurseForge
+# ids are resolved before anything is built. from_release uploads the jars of an existing GitHub release without building.
 name: release
 on:
   workflow_call:
@@ -16,9 +17,13 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: Resolve everything against CurseForge and print the upload plan, uploading nothing
+        description: Resolve everything against CurseForge and print the upload plan, building and uploading nothing
         type: boolean
         default: false
+      from_release:
+        description: Tag of an existing GitHub release whose jars are uploaded as they are, without building
+        type: string
+        default: ''
 
 jobs:
   plan:
@@ -28,21 +33,31 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.from_release }}
       - uses: actions/checkout@v5
         with:
           repository: ItMeCasey/mod-ci
           ref: ${{ inputs.ci_ref }}
           path: .mod-ci
       - name: The mod's own checks
+        if: inputs.from_release == ''
         run: python3 -I .mod-ci/scripts/modci.py check
       - id: plan
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          TAG: ${{ inputs.from_release || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: python3 -I .mod-ci/scripts/modci.py plan release --tag "$TAG"
+      - name: CurseForge knows every build of this release
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: python3 -I .mod-ci/scripts/modci.py preflight --version "$VERSION"
 
   build:
     name: ${{ matrix.name }}
     needs: plan
+    if: ${{ !inputs.dry_run && inputs.from_release == '' }}
     strategy:
       fail-fast: true
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
@@ -109,22 +124,35 @@ jobs:
 
   publish:
     needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || inputs.from_release != '') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.from_release }}
           fetch-depth: 0
       - uses: actions/checkout@v5
         with:
           repository: ItMeCasey/mod-ci
           ref: ${{ inputs.ci_ref }}
           path: .mod-ci
+      - name: The jars of the existing release
+        if: inputs.from_release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from_release }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          gh release download "$FROM" --pattern '*.jar' --dir dist
+          python3 -I .mod-ci/scripts/modci.py verify dist --version "$VERSION"
       - uses: actions/download-artifact@v5
+        if: inputs.from_release == ''
         with:
           pattern: jar-*
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v5
+        if: inputs.from_release == ''
         with:
           pattern: api-*
           path: dist-api
@@ -134,15 +162,19 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -I .mod-ci/scripts/modci.py notes --version "$VERSION" --out "$RUNNER_TEMP/notes.md"
       - name: GitHub prerelease
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' && inputs.from_release == ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "The GitHub release already exists and is left as it is."
+            exit 0
+          fi
           name=$(python3 -c 'import json; print(json.load(open(".github/mod.json"))["name"])')
           gh release create "$GITHUB_REF_NAME" dist/*.jar --title "$name $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
       - name: Our Maven
-        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
         env:
           MAVEN_SSH_KEY: ${{ secrets.MAVEN_SSH_KEY }}
           MAVEN_SSH_TARGET: ${{ secrets.MAVEN_SSH_TARGET }}
@@ -165,10 +197,12 @@ jobs:
             python3 -I .mod-ci/scripts/modci.py maven dist-api --api --version "$VERSION" $DRY
           fi
       - name: CurseForge
-        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
         env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.from_release || (github.ref_type == 'tag' && github.ref_name) || format('v{0}', needs.plan.outputs.version) }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           VERSION: ${{ needs.plan.outputs.version }}
           TYPE: ${{ inputs.release_type || 'beta' }}
           DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
-        run: python3 -I .mod-ci/scripts/modci.py publish dist --version "$VERSION" --changelog "$RUNNER_TEMP/notes.md" --release-type "$TYPE" $DRY
+        run: python3 -I .mod-ci/scripts/modci.py publish dist --version "$VERSION" --changelog "$RUNNER_TEMP/notes.md" --release-type "$TYPE" --record "$TAG" $DRY

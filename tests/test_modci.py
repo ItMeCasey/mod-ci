@@ -160,6 +160,77 @@ class Repo(unittest.TestCase):
         types = [{"id": 9, "slug": "bukkit"}, {"id": 7, "slug": "minecraft-26-4"}, {"id": 5, "slug": "modloader"}]
         self.assertEqual([v["id"] for v in modci.minecraft_versions(versions, types)], [2, 3])
 
+    def publish_with(self, body, fail_on=None):
+        """Runs publish for two jars against a fake CurseForge and a fake gh; returns (uploaded names, release notes)."""
+        dist = self.root / "dist"
+        dist.mkdir(exist_ok=True)
+        names = ["demo-fabric-mc26.3-2026.12.2.jar", "demo-neoforge-mc26.3-2026.12.2.jar"]
+        for n in names:
+            (dist / n).write_bytes(b"jar")
+        (self.root / "notes.md").write_text("notes")
+        cfg = json.loads((self.root / ".github" / "mod.json").read_text())
+        cfg.setdefault("curseforge", {})["project_id"] = 1
+        (self.root / ".github" / "mod.json").write_text(json.dumps(cfg))
+        state, uploaded = {"body": body}, []
+        def fake_gh(*args, text=None):
+            if args[1] == "view":
+                return subprocess.CompletedProcess([], 0, state["body"] + "\n", "")
+            state["body"] = text.rstrip("\n")
+            return subprocess.CompletedProcess([], 0, "", "")
+        def fake_request(url, data=None, headers=None):
+            if url.endswith("/game/version-types"):
+                return [{"id": 1, "slug": "minecraft-26-3"}]
+            if url.endswith("/game/versions"):
+                return [{"name": n, "id": i, "gameVersionTypeID": 1} for i, n in enumerate(["26.3", "Fabric", "NeoForge", "Client", "Server", "Java 25"])]
+            name = names[0] if names[0].encode() in data else names[1]
+            if name == fail_on:
+                sys.exit("CurseForge answered 500")
+            uploaded.append(name)
+            return {"id": 100 + len(uploaded)}
+        real = modci.gh, modci.request
+        modci.gh, modci.request = fake_gh, fake_request
+        try:
+            args = argparse.Namespace(jars=str(dist), version="2026.12.2", changelog=str(self.root / "notes.md"), release_type="beta", dry_run=False, record="v2026.12.2")
+            if fail_on:
+                with self.assertRaises(SystemExit):
+                    modci.publish(self.root, args)
+            else:
+                modci.publish(self.root, args)
+        finally:
+            modci.gh, modci.request = real
+        return uploaded, state["body"]
+
+    def test_a_rerun_after_a_failure_uploads_only_the_rest(self):
+        uploaded, body = self.publish_with("Changes:", fail_on="demo-neoforge-mc26.3-2026.12.2.jar")
+        self.assertEqual(uploaded, ["demo-fabric-mc26.3-2026.12.2.jar"])
+        self.assertIn("curseforge-uploaded: demo-fabric-mc26.3-2026.12.2.jar 101", body)
+        uploaded, body = self.publish_with(body)
+        self.assertEqual(uploaded, ["demo-neoforge-mc26.3-2026.12.2.jar"])
+        uploaded, _ = self.publish_with(body)
+        self.assertEqual(uploaded, [])
+
+    def test_nothing_is_uploaded_if_the_record_cannot_be_read(self):
+        real = modci.gh
+        modci.gh = lambda *a, **k: subprocess.CompletedProcess([], 1, "", "HTTP 502")
+        try:
+            with self.assertRaises(SystemExit):
+                modci.Record("v2026.12.2")
+        finally:
+            modci.gh = real
+
+    def test_verify_release_jars(self):
+        for d in ["neoforge-26.3", "fabric-26.3"]:
+            (self.root / d).mkdir(exist_ok=True)
+            (self.root / d / "gradle.properties").write_text("mod_version=2099.1.1\n")
+        dist = self.root / "verify"
+        dist.mkdir()
+        (dist / "demo-neoforge-mc26.3-2099.1.1.jar").write_bytes(b"jar")
+        args = argparse.Namespace(jars=str(dist), version="2099.1.1")
+        with self.assertRaises(SystemExit):
+            modci.verify(self.root, args)
+        (dist / "demo-fabric-mc26.3-2099.1.1.jar").write_bytes(b"jar")
+        modci.verify(self.root, args)
+
     def test_module_jar_name(self):
         self.assertEqual(modci.module_jar_name({"id": "demo"}, "forge-1.20.1", "2026.12.2"), "demo-forge-mc1.20.1-2026.12.2.jar")
 

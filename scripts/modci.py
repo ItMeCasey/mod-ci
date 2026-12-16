@@ -11,7 +11,9 @@ that hold a gradle.properties, so a new port is picked up without touching CI.
   modci.py jdk-update                            rewrite gradle/jdks.json if Temurin has newer builds; prints what changed
   modci.py collect DIR OUT                       copy the module's shippable jar to OUT under its release name
   modci.py maven JARS --version V [--dry-run]    put the release jars on our private Maven as com.itmecasey:<id>:<mc>-<loader>-<V>
-  modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run]
+  modci.py preflight --version V                 resolve the CurseForge upload plan from the module names, before anything is built
+  modci.py verify JARS --version V               check that JARS holds exactly the jars this version releases
+  modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run] [--record TAG]
 """
 import argparse
 import hashlib
@@ -496,6 +498,73 @@ def upload_plan(cfg, jars, version, game_versions):
     return result
 
 
+def release_jar_names(root, cfg, version):
+    """The jar names this version releases, or None for a single-build mod, whose names are only known after the build."""
+    if "single" in cfg:
+        return None
+    picked = [m["dir"] for m in modules(root, cfg) if mod_version(root, m["dir"]) == version]
+    if not picked:
+        sys.exit(f"no module has mod_version={version}")
+    return sorted(module_jar_name(cfg, d, version) for d in picked)
+
+
+def preflight(root, args):
+    cfg = config(root)
+    names = release_jar_names(root, cfg, args.version)
+    if names is None:
+        print("preflight: a single-build mod's jars are only known after its build")
+        return
+    if not int(cfg.get("curseforge", {}).get("project_id") or 0):
+        print("preflight: this mod has no CurseForge project id yet")
+        return
+    known = minecraft_versions(request(f"{API}/game/versions"), request(f"{API}/game/version-types"))
+    for jar, meta in upload_plan(cfg, [Path(n) for n in names], args.version, known):
+        print(f"{meta['displayName']}: {jar.name} ids {meta['gameVersions']} {meta.get('relations', '')}")
+
+
+def verify(root, args):
+    expected = release_jar_names(root, config(root), args.version)
+    found = sorted(p.name for p in Path(args.jars).glob("*.jar"))
+    if not found or expected is not None and found != expected:
+        missing = sorted(set(expected or []) - set(found))
+        extra = sorted(set(found) - set(expected or []))
+        sys.exit(f"the jars are not the ones {args.version} releases; missing {missing}, unexpected {extra}")
+    print(f"{len(found)} jars, as expected for {args.version}")
+
+
+RECORD = re.compile(r"<!-- curseforge-uploaded: (\S+) (\S+) -->")
+
+
+def gh(*args, text=None):
+    return subprocess.run(["gh", *args], input=text, capture_output=True, text=True, encoding="utf-8")
+
+
+class Record:
+    """Which jars of a release are already on CurseForge, kept as invisible comments in the GitHub release's notes."""
+
+    def __init__(self, tag):
+        self.tag, self.body, self.done = tag, None, {}
+        if not tag:
+            return
+        found = gh("release", "view", tag, "--json", "body", "--jq", ".body")
+        if found.returncode == 0:
+            self.body = found.stdout.rstrip("\n")
+            self.done = dict(RECORD.findall(self.body))
+        elif "release not found" in found.stderr.lower():
+            print(f"::warning::there is no GitHub release {tag}, so uploads cannot be recorded for a rerun")
+        else:
+            sys.exit(f"could not read what is already uploaded from release {tag}: {found.stderr.strip()}")
+
+    def add(self, name, file_id):
+        if self.body is None:
+            return
+        self.body += f"\n<!-- curseforge-uploaded: {name} {file_id} -->"
+        saved = gh("release", "edit", self.tag, "--notes-file", "-", text=self.body + "\n")
+        if saved.returncode != 0:
+            sys.exit(f"{name} IS on CurseForge as file {file_id}, but recording that on release {self.tag} failed. "
+                     f"Add the line '<!-- curseforge-uploaded: {name} {file_id} -->' to its notes before running again. {saved.stderr.strip()}")
+
+
 def multipart(metadata, jar):
     boundary = uuid.uuid4().hex
     body = (f'--{boundary}\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n{metadata}\r\n'
@@ -523,9 +592,13 @@ def publish(root, args):
     known = minecraft_versions(request(f"{API}/game/versions"), request(f"{API}/game/version-types"))
     items = upload_plan(cfg, list(Path(args.jars).glob("*.jar")), args.version, known)
     # files that got through before an upload run failed, so that running it again does not upload them twice
-    done = set(cfg.get("curseforge", {}).get("already_uploaded", {}).get(args.version, []))
+    listed = set(cfg.get("curseforge", {}).get("already_uploaded", {}).get(args.version, []))
+    record = Record(args.record)
+    done = listed | set(record.done)
     for jar, _ in items:
-        if jar.name in done:
+        if jar.name in record.done:
+            print(f"skipping {jar.name}: already uploaded as file id {record.done[jar.name]}")
+        elif jar.name in listed:
             print(f"skipping {jar.name}: listed in already_uploaded")
     items = [(jar, meta) for jar, meta in items if jar.name not in done]
     changelog = Path(args.changelog).read_text(encoding="utf-8")
@@ -552,7 +625,8 @@ def publish(root, args):
             if required:
                 meta["relations"] = {"projects": required}
             result = upload(jar, meta)
-        print(f"uploaded {jar.name} as file id {result.get('id')}")
+        print(f"uploaded {jar.name} as file id {result.get('id')}", flush=True)
+        record.add(jar.name, result.get("id"))
 
 
 def maven_files(artifact, version, jar):
@@ -650,14 +724,20 @@ def main(argv=None):
     p.add_argument("--version", required=True)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--api", action="store_true", help="upload the API jars under maven_api.artifact")
+    p = sub.add_parser("preflight")
+    p.add_argument("--version", required=True)
+    p = sub.add_parser("verify")
+    p.add_argument("jars")
+    p.add_argument("--version", required=True)
     p = sub.add_parser("publish")
+    p.add_argument("--record", default="", help="GitHub release tag that remembers which jars are already uploaded")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
     p.add_argument("--changelog", required=True)
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish}[args.command](args.root.resolve(), args)
+    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":
