@@ -341,6 +341,23 @@ def selftest(root, args):
         sys.exit(f"self test for {args.dir} ended without printing '{wanted}'")
 
 
+def strip_jar(cfg, jar):
+    """Removes the entries matching mod.json's strip_from_jar (self-test classes that have to live in the main source set)."""
+    pattern = cfg.get("strip_from_jar")
+    if not pattern:
+        return
+    tmp = jar.with_suffix(".stripping")
+    removed = 0
+    with zipfile.ZipFile(jar) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in src.infolist():
+            if re.search(pattern, info.filename):
+                removed += 1
+                continue
+            out.writestr(info, src.read(info))
+    tmp.replace(jar)
+    print(f"stripped {removed} entries from {jar.name}")
+
+
 def check_contents(cfg, jar):
     with zipfile.ZipFile(jar) as z:
         bad = [n for n in z.namelist() if re.search(cfg.get("forbidden_in_jar", r"/dev/|SelfTest|ShotTour"), n)]
@@ -362,9 +379,10 @@ def collect(root, args):
             m = pattern.search(jar.name)
             if not m:
                 sys.exit(f"{jar.name} is not named <name>-<loader>-<minecraft>-{version}.jar")
-            check_contents(cfg, jar)
             target = out / f"{cfg['id']}-{m.group(1)}-mc{m.group(2)}-{version}.jar"
             shutil.copy(jar, target)
+            strip_jar(cfg, target)
+            check_contents(cfg, target)
             print(target)
         return
     libs = root / args.dir / "build" / "libs"
@@ -377,10 +395,11 @@ def collect(root, args):
         jars = [p for p in jars if not p.name.endswith("-all.jar")] or jars
     if len(jars) != 1:
         sys.exit(f"expected one shippable jar at version {version} in {libs}, found {[p.name for p in jars]}")
-    check_contents(cfg, jars[0])
     name = module_jar_name(cfg, args.dir, version)
     target = out / name
     shutil.copy(jars[0], target)
+    strip_jar(cfg, target)
+    check_contents(cfg, target)
     print(target)
     if "maven_api" in cfg:
         api = [p for p in libs.glob("*-api.jar") if version in p.name]

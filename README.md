@@ -27,6 +27,11 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
    `"before_build": ["..."]` runs shell commands in each module folder before Gradle, with `$MODULE`, `$LOADER` and `$MC` set.
    `"jar_from": {"neoforge-1.20.1": "forge-1.20.1"}` uploads one module's jar for another.
 
+   More options: `"strip_from_jar": "<regex>"` removes matching entries (self-test classes in the main source set) from the player jar;
+   `"layout": "versions/mc{mc}/{loader}"` for modules in other folders; `"single": {"java": [21, 25], "tasks": [...]}` for a mod that builds
+   every target from one root Gradle build into `build/release/`; `"tasks"`, `"after_build"`, `"after_collect"`, `"subprojects"`, `"jar_suffix"`;
+   and `"maven_api": {"artifact": "bei-api", "package": "com/itmecasey/bei/api/"}` to publish an API jar too.
+
    Leave `selftest` out if the mod has none. The self test passes when the server prints `SELFTEST DONE failures=0`.
 3. Two caller workflows, pinned to a tag of this repo (see `templates/`).
 4. Repository secrets `CURSEFORGE_TOKEN`, `IMC_MAVEN_USER`, `IMC_MAVEN_PASSWORD`, `MAVEN_SSH_KEY`, `MAVEN_SSH_TARGET`, `MAVEN_SSH_KNOWN_HOSTS`.

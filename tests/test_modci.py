@@ -110,6 +110,16 @@ class Repo(unittest.TestCase):
         with self.assertRaises(SystemExit):
             modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(self.root / "dist")))
 
+    def test_collect_strips_self_tests(self):
+        self.jar(["com/x/Mod.class", "com/x/SelfTest.class", "com/x/SelfTest$1.class"])
+        path = self.root / ".github/mod.json"
+        cfg = json.loads(path.read_text())
+        cfg["strip_from_jar"] = r"(^|/)SelfTest(\$[^/]*)?\.class$"
+        path.write_text(json.dumps(cfg))
+        modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(self.root / "dist")))
+        with zipfile.ZipFile(self.root / "dist/demo-neoforge-mc26.3-2026.12.2.jar") as z:
+            self.assertEqual(z.namelist(), ["com/x/Mod.class"])
+
     def test_upload_plan(self):
         names = ["26.3", "Fabric", "NeoForge", "Client", "Server", "Java 25"]
         versions = [{"name": n, "id": i} for i, n in enumerate(names)]
