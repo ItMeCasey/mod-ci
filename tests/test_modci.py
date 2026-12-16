@@ -5,7 +5,7 @@ import modci
 
 
 def mod(dir_):
-    loader, mc = modci.MODULE_NAME.match(dir_).groups()
+    loader, mc = modci.module_info({}, dir_)
     return {"dir": dir_, "loader": loader, "mc": mc, "java": modci.default_java(mc)}
 
 
@@ -41,6 +41,31 @@ class Paths(unittest.TestCase):
 
     def test_java(self):
         self.assertEqual([modci.default_java(v) for v in ["1.20.1", "1.21.1", "26.3"]], [17, 21, 25])
+
+
+class Layouts(unittest.TestCase):
+    def test_versions_layout(self):
+        cfg = {"layout": "versions/mc{mc}/{loader}"}
+        self.assertEqual(modci.module_info(cfg, "versions/mc26.3/neoforge"), ("neoforge", "26.3"))
+        mods = [{"dir": "versions/mc26.3/neoforge", "mc": "26.3"}, {"dir": "versions/mc1.20.1/forge", "mc": "1.20.1"}]
+        self.assertEqual(modci.modules_for("versions/mc26.3/neoforge/src/A.java", mods), {"versions/mc26.3/neoforge"})
+        self.assertEqual(modci.modules_for("shared-core/A.java", mods), {m["dir"] for m in mods})
+
+    def test_single(self):
+        mods = modci.modules(Path("."), {"single": {"java": [21, 25]}})
+        self.assertEqual(mods[0]["java"], 25)
+        self.assertEqual(modci.modules_for("versions/fabric-26_3/src/A.java", mods), {"."})
+        self.assertEqual(modci.modules_for("README.md", mods), set())
+
+    def test_subproject(self):
+        self.assertEqual(modci.modules_for("barelycables/forge-26.3/src/A.java", MODS, ["barelycables"]), {"forge-26.3"})
+
+    def test_notes_from_changelog(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "CHANGELOG.md").write_text("# Log\n\n## 2026.12.2\n- new thing\n\n## 2026.12.1\n- old\n")
+            out = Path(d) / "notes.md"
+            modci.notes(Path(d), argparse.Namespace(version="2026.12.2", out=str(out)))
+            self.assertEqual(out.read_text(), "- new thing\n")
 
 
 class Repo(unittest.TestCase):
@@ -107,7 +132,7 @@ class Repo(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, b"no", b"")
         real, modci.ssh = modci.ssh, fake
         try:
-            modci.maven(self.root, argparse.Namespace(jars=str(dist), version="2026.12.2", dry_run=False))
+            modci.maven(self.root, argparse.Namespace(jars=str(dist), version="2026.12.2", dry_run=False, api=False))
         finally:
             modci.ssh = real
         self.assertEqual(calls, ["exists demo 26.3-neoforge-2026.12.2", "put demo 26.3-neoforge-2026.12.2"])

@@ -56,28 +56,56 @@ def default_java(mc):
     return 25
 
 
+def module_pattern(cfg):
+    layout = cfg.get("layout", "{loader}-{mc}")
+    body = re.escape(layout).replace(r"\{loader\}", r"(?P<loader>fabric|forge|neoforge)").replace(r"\{mc\}", r"(?P<mc>\d+(?:\.\d+)+)")
+    return re.compile(f"^{body}$")
+
+
+def module_info(cfg, folder):
+    """(loader, minecraft) of a module folder; a single-build mod is one module called '.'."""
+    if folder == "." and "single" in cfg:
+        return "all", "all"
+    m = module_pattern(cfg).match(folder)
+    if not m:
+        sys.exit(f"not a module folder: {folder}")
+    return m.group("loader"), m.group("mc")
+
+
 def modules(root, cfg):
+    if "single" in cfg:
+        return [{"dir": ".", "name": "all", "loader": "all", "mc": "all", "java": int(cfg["single"]["java"][-1])}]
+    pattern = module_pattern(cfg)
+    glob = cfg.get("layout", "{loader}-{mc}").replace("{loader}", "*").replace("{mc}", "*")
     found = []
-    for child in sorted(root.iterdir()):
-        m = MODULE_NAME.match(child.name)
-        if m and (child / "gradle.properties").is_file():
-            loader, mc = m.groups()
-            java = cfg.get("java", {}).get(child.name, default_java(mc))
-            found.append({"dir": child.name, "loader": loader, "mc": mc, "java": java})
+    for child in sorted(root.glob(glob)):
+        folder = child.relative_to(root).as_posix()
+        m = pattern.match(folder)
+        if m and (child / "gradlew").is_file() or m and (child / "gradle.properties").is_file():
+            loader, mc = m.group("loader"), m.group("mc")
+            java = cfg.get("java", {}).get(folder, default_java(mc))
+            found.append({"dir": folder, "name": folder.replace("/", "-"), "loader": loader, "mc": mc, "java": java})
     return found
 
 
-def modules_for(path, mods):
+def modules_for(path, mods, subprojects=()):
     """Names of the modules a changed path can affect. Anything not understood affects all of them."""
     everything = {m["dir"] for m in mods}
-    parts = path.replace("\\", "/").split("/")
+    path = path.replace("\\", "/")
+    for prefix in subprojects:  # a nested project with the same module folders, such as barelycables/
+        if path.startswith(prefix + "/"):
+            path = path[len(prefix) + 1:]
+            break
+    for folder in everything:
+        if folder != "." and path.startswith(folder + "/"):
+            rest = path[len(folder) + 1:].split("/")
+            return set() if rest[0] in MODULE_NOISE else {folder}
+    parts = path.split("/")
     top = parts[0]
-    if top in everything:
-        return set() if len(parts) > 1 and parts[1] in MODULE_NOISE else {top}
     if MODULE_NAME.match(top):
         return set()  # a module that was deleted
     v = VERSION_DIR.match(top)
-    if v:
+    if v and everything != {"."}:
         base = v.group(1)
         hit = {m["dir"] for m in mods if m["mc"] == base or m["mc"].startswith(base + ".")}
         return hit or everything
@@ -100,9 +128,43 @@ def changed_files(root, before, sha):
 
 
 def mod_version(root, module):
-    text = (root / module / "gradle.properties").read_text(encoding="utf-8")
-    m = re.search(r"^mod_version\s*=\s*(\S+)", text, re.M)
-    return m.group(1) if m else None
+    props = root / module / "gradle.properties"
+    if props.is_file():
+        m = re.search(r"^mod_version\s*=\s*(\S+)", props.read_text(encoding="utf-8"), re.M)
+        if m:
+            return m.group(1)
+    build = root / module / "build.gradle"
+    if build.is_file():
+        m = re.search(r"""^version\s*=\s*['"](\d{4}\.\d+\.\d+)['"]""", build.read_text(encoding="utf-8"), re.M)
+        if m:
+            return m.group(1)
+    return None
+
+
+def shell(steps, cwd, extra_env):
+    for step in steps:
+        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=cwd, env={**os.environ, **extra_env}, check=True)
+
+
+def module_env(cfg, folder):
+    loader, mc = module_info(cfg, folder)
+    return {"MODULE": folder, "LOADER": loader, "MC": mc}
+
+
+def build(root, args):
+    cfg = config(root)
+    env = module_env(cfg, args.dir)
+    folder = root / args.dir
+    tasks = cfg.get("single", {}).get("tasks") or cfg.get("tasks", ["build"])
+    command = ["bash", "./gradlew", *tasks, "--no-daemon"]
+    (folder / "gradlew").chmod(0o755)
+    if subprocess.run(command, cwd=folder).returncode != 0:
+        # Maven Central and the loaders' servers sometimes refuse GitHub's runners for a minute.
+        print("build failed, trying once more in 60s", flush=True)
+        time.sleep(60)
+        if subprocess.run(command, cwd=folder).returncode != 0:
+            sys.exit(f"the build of {args.dir} failed twice")
+    shell(cfg.get("after_build", []), root, env)
 
 
 def check(root, args):
@@ -112,10 +174,8 @@ def check(root, args):
 
 
 def prebuild(root, args):
-    loader, mc = MODULE_NAME.match(args.dir).groups()
-    env = {**os.environ, "MODULE": args.dir, "LOADER": loader, "MC": mc}
-    for step in config(root).get("before_build", []):
-        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=root / args.dir, env=env, check=True)
+    cfg = config(root)
+    shell(cfg.get("before_build", []), root / args.dir, module_env(cfg, args.dir))
 
 
 JDKS = Path(__file__).resolve().parents[1] / "gradle" / "jdks.json"
@@ -128,12 +188,19 @@ def jdks_for(loader, main):
 
 def jdks(root, args):
     pinned = json.loads(JDKS.read_text(encoding="utf-8"))
-    loader, mc = MODULE_NAME.match(args.dir).groups()
-    main_major = str(config(root).get("java", {}).get(args.dir, default_java(mc)))
+    cfg = config(root)
+    loader, mc = module_info(cfg, args.dir)
+    if "single" in cfg:
+        majors = [str(v) for v in cfg["single"]["java"]]
+    else:
+        majors = jdks_for(loader, cfg.get("java", {}).get(args.dir, default_java(mc)))
+    if len(majors) > 3:
+        sys.exit("at most three JDKs per build")
     cache = Path(args.cache).expanduser()
     cache.mkdir(parents=True, exist_ok=True)
     out = {}
-    for major in jdks_for(loader, main_major):
+    # The last JDK is the one Gradle runs on; any before it are extra toolchains.
+    for key, major in zip(["a", "b"][:len(majors) - 1] + ["main"], majors):
         entry = pinned["jdks"].get(major)
         if not entry:
             sys.exit(f"Java {major} is not pinned in mod-ci's gradle/jdks.json")
@@ -145,7 +212,6 @@ def jdks(root, args):
         if hashlib.sha256(target.read_bytes()).hexdigest() != entry["sha256"]:
             target.unlink()
             sys.exit(f"{entry['file']} does not match its pinned checksum")
-        key = "8" if major == "8" and major != main_major else "main"
         out[f"file_{key}"], out[f"version_{key}"] = str(target), entry["version"]
     lines = [f"{k}={v}" for k, v in out.items()]
     print("\n".join(lines))
@@ -180,14 +246,15 @@ def plan(root, args):
     cfg = config(root)
     mods = modules(root, cfg)
     if not mods:
-        sys.exit("no <loader>-<minecraft> module folders with a gradle.properties")
+        sys.exit("no module folders found")
     version = ""
     if args.mode == "build":
         files = changed_files(root, args.before, args.sha)
         if files is None:
             picked = mods
         else:
-            names = set().union(*(modules_for(f, mods) for f in files)) if files else set()
+            sub_ = cfg.get("subprojects", [])
+            names = set().union(*(modules_for(f, mods, sub_) for f in files)) if files else set()
             picked = [m for m in mods if m["dir"] in names]
     else:
         version = (args.tag or "").removeprefix("v")
@@ -214,8 +281,7 @@ def selftest(root, args):
         print("this mod declares no self test")
         return
     folder = root / args.dir
-    if not MODULE_NAME.match(args.dir):
-        sys.exit(f"not a module folder: {args.dir}")
+    module_info(config(root), args.dir)
     if args.dir in cfg.get("skip", []):
         print(f"self test is switched off for {args.dir} in mod.json")
         return
@@ -275,31 +341,80 @@ def selftest(root, args):
         sys.exit(f"self test for {args.dir} ended without printing '{wanted}'")
 
 
+def check_contents(cfg, jar):
+    with zipfile.ZipFile(jar) as z:
+        bad = [n for n in z.namelist() if re.search(cfg.get("forbidden_in_jar", r"/dev/|SelfTest|ShotTour"), n)]
+    if bad:
+        sys.exit(f"{jar.name} contains development files: {bad[:5]}")
+
+
 def collect(root, args):
     cfg = config(root)
-    libs = root / args.dir / "build" / "libs"
     version = mod_version(root, args.dir)
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    if "single" in cfg:
+        pattern = re.compile(rf"-(fabric|neoforge|forge)-(\d+(?:\.\d+)+)-{re.escape(version)}\.jar$")
+        found = sorted(root.glob(cfg["single"].get("jars", "build/release/*.jar")))
+        if not found:
+            sys.exit("the build produced no release jars")
+        for jar in found:
+            m = pattern.search(jar.name)
+            if not m:
+                sys.exit(f"{jar.name} is not named <name>-<loader>-<minecraft>-{version}.jar")
+            check_contents(cfg, jar)
+            target = out / f"{cfg['id']}-{m.group(1)}-mc{m.group(2)}-{version}.jar"
+            shutil.copy(jar, target)
+            print(target)
+        return
+    libs = root / args.dir / "build" / "libs"
     skip = re.compile(r"-(sources|dev|api|javadoc|slim|dev-shadow)\.jar$|-api-")
     jars = [p for p in libs.glob("*.jar") if not skip.search(p.name) and version in p.name]
-    if len(jars) > 1:  # some builds also make a fat "-all" jar; the plain one ships
+    suffix = cfg.get("jar_suffix", {}).get(args.dir)
+    if suffix:
+        jars = [p for p in jars if p.name.endswith(suffix)]
+    elif len(jars) > 1:  # some builds also make a fat "-all" jar; the plain one ships
         jars = [p for p in jars if not p.name.endswith("-all.jar")] or jars
     if len(jars) != 1:
         sys.exit(f"expected one shippable jar at version {version} in {libs}, found {[p.name for p in jars]}")
-    with zipfile.ZipFile(jars[0]) as z:
-        bad = [n for n in z.namelist() if re.search(cfg.get("forbidden_in_jar", r"/dev/|SelfTest|ShotTour"), n)]
-    if bad:
-        sys.exit(f"{jars[0].name} contains development files: {bad[:5]}")
-    loader, mc = MODULE_NAME.match(args.dir).groups()
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    target = out / f"{cfg['id']}-{loader}-mc{mc}-{version}.jar"
+    check_contents(cfg, jars[0])
+    name = module_jar_name(cfg, args.dir, version)
+    target = out / name
     shutil.copy(jars[0], target)
     print(target)
+    if "maven_api" in cfg:
+        api = [p for p in libs.glob("*-api.jar") if version in p.name]
+        if len(api) != 1:
+            sys.exit(f"expected one API jar at version {version} in {libs}, found {[p.name for p in api]}")
+        api_out = out.parent / (out.name + "-api")
+        api_out.mkdir(exist_ok=True)
+        shutil.copy(api[0], api_out / name)
+    shell(cfg.get("after_collect", []), root, {**module_env(cfg, args.dir), "JAR": target.as_posix(), "VERSION": version})
 
 
 def module_jar_name(cfg, module, version):
-    loader, mc = MODULE_NAME.match(module).groups()
+    loader, mc = module_info(cfg, module)
     return f"{cfg['id']}-{loader}-mc{mc}-{version}.jar"
+
+
+def notes(root, args):
+    version = args.version
+    text = ""
+    own = root / "curseforge" / f"CHANGELOG_{version}.md"
+    log = root / "CHANGELOG.md"
+    if own.is_file():
+        text = re.sub(r"\A## .*\n", "", own.read_text(encoding="utf-8")).strip()
+    elif log.is_file():
+        m = re.search(rf"^##\s+v?{re.escape(version)}\b[^\n]*\n(.*?)(?=^## |\Z)", log.read_text(encoding="utf-8"), re.S | re.M)
+        text = m.group(1).strip() if m else ""
+    if not text:
+        def git(*a):
+            return subprocess.run(["git", *a], cwd=root, capture_output=True, text=True)
+        prev = git("describe", "--tags", "--abbrev=0", "--match", "v20*", "--match", "20*", "--exclude", f"v{version}", "--exclude", version, "HEAD^")
+        span = [f"{prev.stdout.strip()}..HEAD"] if prev.returncode == 0 else ["-n", "20"]
+        text = "Changes:\n" + git("log", "--no-merges", "--pretty=format:- %s", *span).stdout
+    Path(args.out).write_text(text + "\n", encoding="utf-8")
+    print(text)
 
 
 def request(url, data=None, headers=None):
@@ -333,9 +448,11 @@ def upload_plan(cfg, jars, version, game_versions):
         ids = [resolve(mc), resolve(LOADERS[loader]), resolve("Client"), resolve("Server")]
         ids += [v["id"] for v in game_versions if v["name"] == java][:1]
         slugs = list(dict.fromkeys(cf.get("requires", []) + cf.get("requires_by_loader", {}).get(loader, [])))
+        optional = cf.get("optional_by_build", {}).get(f"{loader}-{mc}", [])
         meta = {"displayName": f"{cfg['name']} {version} ({LOADERS[loader]} {mc})", "gameVersions": ids, "changelogType": "markdown"}
-        if slugs:
-            meta["relations"] = {"projects": [{"slug": s, "type": "requiredDependency"} for s in slugs]}
+        relations = [{"slug": s, "type": "requiredDependency"} for s in slugs] + [{"slug": s, "type": "optionalDependency"} for s in optional]
+        if relations:
+            meta["relations"] = {"projects": relations}
         result.append((jar, meta))
     if not result:
         sys.exit("there are no jars to upload")
@@ -374,9 +491,23 @@ def publish(root, args):
     if args.dry_run:
         print(f"dry run: nothing uploaded (project {project or 'not set'})")
         return
-    for jar, meta in items:
+    def upload(jar, meta):
         body, content_type = multipart(json.dumps(meta), jar)
-        result = request(f"{API}/projects/{project}/upload-file", data=body, headers={"Content-Type": content_type})
+        return request(f"{API}/projects/{project}/upload-file", data=body, headers={"Content-Type": content_type})
+
+    for jar, meta in items:
+        relations = meta.get("relations", {}).get("projects", [])
+        required = [r for r in relations if r["type"] == "requiredDependency"]
+        try:
+            result = upload(jar, meta)
+        except SystemExit as error:
+            if len(required) == len(relations) or "answered 400" not in str(error):
+                raise
+            print(f"CurseForge refused an optional relation ({error}); uploading without the optional ones")
+            meta.pop("relations")
+            if required:
+                meta["relations"] = {"projects": required}
+            result = upload(jar, meta)
         print(f"uploaded {jar.name} as file id {result.get('id')}")
 
 
@@ -411,7 +542,8 @@ def maven(root, args):
     if cfg.get("maven") is False:
         print("Maven upload is switched off in mod.json")
         return
-    artifact = cfg.get("maven", {}).get("artifact", cfg["id"])
+    api = cfg["maven_api"] if args.api else None
+    artifact = api["artifact"] if api else cfg.get("maven", {}).get("artifact", cfg["id"])
     pattern = re.compile(rf"^{re.escape(cfg['id'])}-(fabric|forge|neoforge)-mc(\d+(?:\.\d+)+)-{re.escape(args.version)}\.jar$")
     jars = sorted(Path(args.jars).glob("*.jar"))
     if not jars:
@@ -421,6 +553,11 @@ def maven(root, args):
         if not m:
             sys.exit(f"{jar.name} is not named {cfg['id']}-<loader>-mc<minecraft>-{args.version}.jar")
         version = f"{m.group(2)}-{m.group(1)}-{args.version}"
+        if api:
+            with zipfile.ZipFile(jar) as z:
+                outside = [n for n in z.namelist() if n.endswith(".class") and not n.startswith(api["package"])]
+            if outside:
+                sys.exit(f"{artifact} must only hold classes under {api['package']}, found {outside[:3]}")
         print(f"com.itmecasey:{artifact}:{version}")
         if args.dry_run:
             continue
@@ -448,6 +585,11 @@ def main(argv=None):
     p.add_argument("--sha", default="HEAD")
     p.add_argument("--tag", default="")
     sub.add_parser("check")
+    p = sub.add_parser("build")
+    p.add_argument("dir")
+    p = sub.add_parser("notes")
+    p.add_argument("--version", required=True)
+    p.add_argument("--out", required=True)
     p = sub.add_parser("prebuild")
     p.add_argument("dir")
     p = sub.add_parser("selftest")
@@ -463,6 +605,7 @@ def main(argv=None):
     p.add_argument("jars")
     p.add_argument("--version", required=True)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--api", action="store_true", help="upload the API jars under maven_api.artifact")
     p = sub.add_parser("publish")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
@@ -470,7 +613,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish}[args.command](args.root.resolve(), args)
+    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

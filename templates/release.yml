@@ -1,7 +1,7 @@
 name: release
 on:
   push:
-    tags: ['v*']
+    tags: ['v20*', '20*']
   workflow_dispatch:
     inputs:
       release_type:

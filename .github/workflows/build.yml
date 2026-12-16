@@ -38,7 +38,7 @@ jobs:
           if [ -f scripts/check_core_usage.py ]; then python3 scripts/check_core_usage.py; fi
 
   build:
-    name: ${{ matrix.dir }}
+    name: ${{ matrix.name }}
     needs: plan
     if: needs.plan.outputs.any == 'true'
     strategy:
@@ -59,17 +59,23 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/imc-jdks
-          key: jdks-${{ hashFiles('.mod-ci/gradle/jdks.json') }}-${{ matrix.loader == 'forge' && '8-' || '' }}${{ matrix.java }}
+          key: jdks-${{ hashFiles('.mod-ci/gradle/jdks.json', '.github/mod.json') }}-${{ matrix.loader }}-${{ matrix.java }}
       - name: Pinned JDKs
         id: jdks
         run: python3 -I .mod-ci/scripts/modci.py jdks "${{ matrix.dir }}" ~/imc-jdks
-      # Java 8 is for Forge's run tasks. It goes first: the last JDK set up is the one Gradle runs on.
-      - if: steps.jdks.outputs.file_8 != ''
+      # Extra JDKs first (Java 8 for Forge's run tasks, older toolchains for single-build mods): the last one set up runs Gradle.
+      - if: steps.jdks.outputs.file_a != ''
         uses: actions/setup-java@v5
         with:
           distribution: jdkfile
-          jdkFile: ${{ steps.jdks.outputs.file_8 }}
-          java-version: ${{ steps.jdks.outputs.version_8 }}
+          jdkFile: ${{ steps.jdks.outputs.file_a }}
+          java-version: ${{ steps.jdks.outputs.version_a }}
+      - if: steps.jdks.outputs.file_b != ''
+        uses: actions/setup-java@v5
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ steps.jdks.outputs.file_b }}
+          java-version: ${{ steps.jdks.outputs.version_b }}
       - uses: actions/setup-java@v5
         with:
           distribution: jdkfile
@@ -84,16 +90,17 @@ jobs:
       - name: The mod's own preparation
         run: python3 -I .mod-ci/scripts/modci.py prebuild "${{ matrix.dir }}"
       - name: Build and unit tests
-        working-directory: ${{ matrix.dir }}
-        run: |
-          chmod +x gradlew
-          # Maven Central and the loaders' servers sometimes refuse GitHub's runners for a minute, so a failed build is retried once.
-          ./gradlew build --no-daemon || { sleep 60; ./gradlew build --no-daemon; }
+        run: python3 -I .mod-ci/scripts/modci.py build "${{ matrix.dir }}"
       - name: Collect the jar
         run: python3 -I .mod-ci/scripts/modci.py collect "${{ matrix.dir }}" dist
       - name: Headless self test
         run: python3 -I .mod-ci/scripts/modci.py selftest "${{ matrix.dir }}"
       - uses: actions/upload-artifact@v5
         with:
-          name: jar-${{ matrix.dir }}
+          name: jar-${{ matrix.name }}
           path: dist/*.jar
+      - uses: actions/upload-artifact@v5
+        with:
+          name: api-${{ matrix.name }}
+          path: dist-api/*.jar
+          if-no-files-found: ignore
