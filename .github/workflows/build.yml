@@ -1,0 +1,76 @@
+# Shared build for ItMeCasey Studios mods: compile, unit tests and headless self test, only for the modules that changed.
+name: build
+on:
+  workflow_call:
+    inputs:
+      ci_ref:
+        description: The mod-ci tag the caller pins (same as the tag after @ in its `uses`)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: ItMeCasey/mod-ci
+          ref: ${{ inputs.ci_ref }}
+          path: .mod-ci
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SHA: ${{ github.sha }}
+        run: python3 -I .mod-ci/scripts/modci.py plan build --before "$BEFORE" --sha "$SHA"
+      - name: Barely Core is used, not rewritten
+        run: |
+          if [ -f scripts/check_core_usage.py ]; then python3 scripts/check_core_usage.py; fi
+
+  build:
+    name: ${{ matrix.dir }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    env:
+      IMC_MAVEN_USER: ${{ secrets.IMC_MAVEN_USER }}
+      IMC_MAVEN_PASSWORD: ${{ secrets.IMC_MAVEN_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ItMeCasey/mod-ci
+          ref: ${{ inputs.ci_ref }}
+          path: .mod-ci
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Plugins and libraries come from our Maven first
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .mod-ci/gradle/mirror.init.gradle ~/.gradle/init.d/
+      - name: Build and unit tests
+        working-directory: ${{ matrix.dir }}
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+      - name: Collect the jar
+        run: python3 -I .mod-ci/scripts/modci.py collect "${{ matrix.dir }}" dist
+      - name: Headless self test
+        run: python3 -I .mod-ci/scripts/modci.py selftest "${{ matrix.dir }}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: jar-${{ matrix.dir }}
+          path: dist/*.jar

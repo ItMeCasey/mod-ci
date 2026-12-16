@@ -1,0 +1,30 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: CurseForge release type
+        type: choice
+        options: [beta, alpha, release]
+        default: beta
+      publish:
+        description: Upload to CurseForge
+        type: boolean
+        default: false
+      dry_run:
+        description: Print the CurseForge upload plan, uploading nothing
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  ci:
+    uses: ItMeCasey/mod-ci/.github/workflows/release.yml@@CI_REF@
+    with:
+      ci_ref: @CI_REF@
+      release_type: ${{ inputs.release_type || 'beta' }}
+      publish: ${{ inputs.publish || false }}
+      dry_run: ${{ inputs.dry_run || false }}
+    secrets: inherit

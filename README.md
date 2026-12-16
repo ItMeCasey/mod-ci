@@ -1,0 +1,38 @@
+# mod-ci
+
+The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these workflows, so a CI fix is made once, here.
+
+## What a mod needs
+
+1. Modules in top-level folders named `<loader>-<minecraft>` (`neoforge-26.3`, `forge-1.20.1`), each with its own `gradlew` and a
+   `mod_version=YYYY.M.n` in `gradle.properties`. Shared code goes in `common/`, `version-<mc>/` or similar.
+2. `.github/mod.json`:
+
+   ```json
+   {
+     "id": "examplemod",
+     "name": "Example Mod",
+     "curseforge": {
+       "project_id": 123456,
+       "requires": ["barely-core"],
+       "requires_by_loader": {"fabric": ["fabric-api"]}
+     },
+     "selftest": {"task": "runServer", "args": ["-PdevTools"], "env": {"MOD_SELFTEST": "1"}, "timeout": 600}
+   }
+   ```
+
+   Leave `selftest` out if the mod has none. The self test passes when the server prints `SELFTEST DONE failures=0`.
+3. Two caller workflows, pinned to a tag of this repo (see `templates/`).
+4. Repository secrets `CURSEFORGE_TOKEN`, `IMC_MAVEN_USER`, `IMC_MAVEN_PASSWORD`.
+
+## What it does
+
+- **Push or pull request:** builds, unit-tests and self-tests only the modules whose code changed. Docs and branding changes build nothing.
+- **Tag `v<version>`:** builds the modules whose `mod_version` equals the tag, makes a GitHub prerelease and uploads
+  `<id>-<loader>-mc<minecraft>-<version>.jar` for each to CurseForge as beta.
+- **Manual release run:** tick `dry_run` to check the upload plan against CurseForge without uploading.
+
+## Changing it
+
+Run `python -m unittest discover -s tests`, push, tag the next `vYYYY.M.n`, then bump the tag in the mods that should get it.
+Never move a tag.

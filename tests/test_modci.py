@@ -1,0 +1,98 @@
+import argparse, json, subprocess, sys, tempfile, unittest, zipfile
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import modci
+
+
+def mod(dir_):
+    loader, mc = modci.MODULE_NAME.match(dir_).groups()
+    return {"dir": dir_, "loader": loader, "mc": mc, "java": modci.default_java(mc)}
+
+
+MODS = [mod(d) for d in ["neoforge-26.3", "forge-26.3", "fabric-26.2", "forge-1.20.1"]]
+ALL = {m["dir"] for m in MODS}
+
+
+class Paths(unittest.TestCase):
+    def check_path(self, path, expected):
+        self.assertEqual(modci.modules_for(path, MODS), expected, path)
+
+    def test_module(self):
+        self.check_path("forge-26.3/src/main/java/A.java", {"forge-26.3"})
+        self.check_path("forge-26.3/run/x", set())
+
+    def test_version_dirs(self):
+        self.check_path("version-26.3/src/main/A.java", {"neoforge-26.3", "forge-26.3"})
+        self.check_path("version-26/src/main/A.java", {"neoforge-26.3", "forge-26.3", "fabric-26.2"})
+
+    def test_shared_and_unknown(self):
+        self.check_path("common/src/main/A.java", ALL)
+        self.check_path(".github/mod.json", ALL)
+        self.check_path("something/new", ALL)
+
+    def test_no_build(self):
+        for p in ["docs/a.md", "README.md", "PROJECT_STATUS.md", "branding/icon.png", ".github/workflows/build.yml", "LICENSE"]:
+            self.check_path(p, set())
+
+    def test_java(self):
+        self.assertEqual([modci.default_java(v) for v in ["1.20.1", "1.21.1", "26.3"]], [17, 21, 25])
+
+
+class Repo(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / ".github").mkdir()
+        (self.root / ".github/mod.json").write_text(json.dumps({"id": "demo", "name": "Demo", "curseforge": {
+            "project_id": 1, "requires": ["barely-core"], "requires_by_loader": {"fabric": ["fabric-api"]}}}))
+        for d, v in [("neoforge-26.3", "2026.12.2"), ("forge-26.3", "2026.12.1")]:
+            (self.root / d).mkdir()
+            (self.root / d / "gradle.properties").write_text(f"mod_version={v}\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_release_picks_only_the_tag(self):
+        out = subprocess.run([sys.executable, modci.__file__, "--root", str(self.root), "plan", "release", "--tag", "v2026.12.1"], capture_output=True, text=True)
+        self.assertIn("forge-26.3", out.stdout)
+        self.assertNotIn("neoforge-26.3", out.stdout)
+
+    def test_release_with_no_match_fails(self):
+        out = subprocess.run([sys.executable, modci.__file__, "--root", str(self.root), "plan", "release", "--tag", "v2026.12.9"], capture_output=True, text=True)
+        self.assertNotEqual(out.returncode, 0)
+
+    def jar(self, names):
+        libs = self.root / "neoforge-26.3/build/libs"
+        libs.mkdir(parents=True)
+        with zipfile.ZipFile(libs / "demo-2026.12.2.jar", "w") as z:
+            for n in names:
+                z.writestr(n, "x")
+        with zipfile.ZipFile(libs / "demo-2026.12.2-sources.jar", "w") as z:
+            z.writestr("a", "x")
+
+    def test_collect_renames(self):
+        self.jar(["com/x/Mod.class"])
+        modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(self.root / "dist")))
+        self.assertTrue((self.root / "dist/demo-neoforge-mc26.3-2026.12.2.jar").is_file())
+
+    def test_collect_refuses_dev_tools(self):
+        self.jar(["com/x/dev/SelfTest.class"])
+        with self.assertRaises(SystemExit):
+            modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(self.root / "dist")))
+
+    def test_upload_plan(self):
+        names = ["26.3", "Fabric", "NeoForge", "Client", "Server", "Java 25"]
+        versions = [{"name": n, "id": i} for i, n in enumerate(names)]
+        jars = [Path(f"demo-{l}-mc26.3-2026.12.2.jar") for l in ["fabric", "neoforge"]]
+        plan = modci.upload_plan(modci.config(self.root), jars, "2026.12.2", versions)
+        self.assertEqual(plan[0][1]["gameVersions"], [0, 1, 3, 4, 5])
+        self.assertEqual([p["slug"] for p in plan[0][1]["relations"]["projects"]], ["barely-core", "fabric-api"])
+        self.assertEqual([p["slug"] for p in plan[1][1]["relations"]["projects"]], ["barely-core"])
+
+    def test_upload_plan_refuses_foreign_jar(self):
+        with self.assertRaises(SystemExit):
+            modci.upload_plan(modci.config(self.root), [Path("other.jar")], "2026.12.2", [])
+
+
+if __name__ == "__main__":
+    unittest.main()

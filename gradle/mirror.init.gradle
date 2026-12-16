@@ -1,0 +1,50 @@
+// CI only. Gradle asks our own Maven first for everything: plugins, mirrored mod files, our libraries and every library the builds
+// use (mirrored in full from Maven Central). Maven Central and Google's copy of it are not used at all in CI: a build that needs
+// something we have not mirrored fails, and the missing module gets mirrored (Mod-Playbook\maven\README.md). Without the login in
+// the environment (a fork or a pull request) the original servers are used.
+def imcUser = System.getenv('IMC_MAVEN_USER')
+def imcPass = System.getenv('IMC_MAVEN_PASSWORD')
+def ours = imcUser && imcPass
+def ourMaven = { repos ->
+    repos.maven {
+        name = 'ItMeCasey mirror'
+        url = 'https://itmecasey.com/maven'
+        credentials { username = imcUser; password = imcPass }
+    }
+}
+def isCentral = { repo -> repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && (repo.url.toString().contains('repo.maven.apache.org') || repo.url.toString().contains('repo1.maven.org')) }
+beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        if (ours) ourMaven(delegate)
+        gradlePluginPortal()
+    }
+}
+allprojects {
+    buildscript.repositories {
+        if (ours) ourMaven(delegate)
+    }
+    repositories {
+        if (ours) {
+            maven {
+                name = 'ItMeCasey mirror'
+                url = 'https://itmecasey.com/maven'
+                credentials { username = imcUser; password = imcPass }
+                content {
+                    // Game files stay with the loaders' and Mojang's servers, which the build tools add themselves.
+                    excludeGroupByRegex 'net\\.(minecraft|minecraftforge|neoforged|fabricmc)(\\..*)?'
+                    excludeGroup 'cpw.mods'
+                    excludeGroup 'org.quiltmc'
+                    excludeGroup 'org.parchmentmc'
+                    excludeGroup 'com.mojang'
+                    excludeVersionByRegex('org.lwjgl', '.*', '.*mojang.*')
+                }
+            }
+        }
+    }
+    if (ours) {
+        afterEvaluate { project ->
+            project.repositories.removeAll { isCentral(it) }
+            project.buildscript.repositories.removeAll { isCentral(it) }
+        }
+    }
+}

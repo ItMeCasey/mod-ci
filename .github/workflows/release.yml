@@ -1,0 +1,123 @@
+# Shared release for ItMeCasey Studios mods. A v<version> tag builds and self-tests the modules whose mod_version equals the tag,
+# publishes a GitHub prerelease and uploads one jar per loader and Minecraft version to CurseForge as beta.
+name: release
+on:
+  workflow_call:
+    inputs:
+      ci_ref:
+        description: The mod-ci tag the caller pins (same as the tag after @ in its `uses`)
+        type: string
+        required: true
+      release_type:
+        type: string
+        default: beta
+      publish:
+        description: Upload to CurseForge on a manual run
+        type: boolean
+        default: false
+      dry_run:
+        description: Resolve everything against CurseForge and print the upload plan, uploading nothing
+        type: boolean
+        default: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ItMeCasey/mod-ci
+          ref: ${{ inputs.ci_ref }}
+          path: .mod-ci
+      - id: plan
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python3 -I .mod-ci/scripts/modci.py plan release --tag "$TAG"
+
+  build:
+    name: ${{ matrix.dir }}
+    needs: plan
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    env:
+      IMC_MAVEN_USER: ${{ secrets.IMC_MAVEN_USER }}
+      IMC_MAVEN_PASSWORD: ${{ secrets.IMC_MAVEN_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ItMeCasey/mod-ci
+          ref: ${{ inputs.ci_ref }}
+          path: .mod-ci
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Plugins and libraries come from our Maven first
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .mod-ci/gradle/mirror.init.gradle ~/.gradle/init.d/
+      - name: Build and unit tests
+        working-directory: ${{ matrix.dir }}
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+      - name: Collect the jar
+        run: python3 -I .mod-ci/scripts/modci.py collect "${{ matrix.dir }}" dist
+      - name: Headless self test
+        run: python3 -I .mod-ci/scripts/modci.py selftest "${{ matrix.dir }}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: jar-${{ matrix.dir }}
+          path: dist/*.jar
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: ItMeCasey/mod-ci
+          ref: ${{ inputs.ci_ref }}
+          path: .mod-ci
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: jar-*
+          path: dist
+          merge-multiple: true
+      - name: Release notes from commit subjects
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' --exclude "v$VERSION" "${GITHUB_SHA}^" 2>/dev/null || true)
+          {
+            echo "Changes:"
+            if [ -n "$previous" ]; then git log --no-merges --pretty='format:- %s' "$previous..${GITHUB_SHA}"; else git log --no-merges -n 20 --pretty='format:- %s'; fi
+            echo
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: GitHub prerelease
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          name=$(python3 -c 'import json; print(json.load(open(".github/mod.json"))["name"])')
+          gh release create "$GITHUB_REF_NAME" dist/*.jar --title "$name $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
+      - name: CurseForge
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TYPE: ${{ inputs.release_type || 'beta' }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python3 -I .mod-ci/scripts/modci.py publish dist --version "$VERSION" --changelog "$RUNNER_TEMP/notes.md" --release-type "$TYPE" $DRY
