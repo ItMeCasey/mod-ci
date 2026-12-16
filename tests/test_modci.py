@@ -89,6 +89,9 @@ class Repo(unittest.TestCase):
         self.assertEqual([p["slug"] for p in plan[0][1]["relations"]["projects"]], ["barely-core", "fabric-api"])
         self.assertEqual([p["slug"] for p in plan[1][1]["relations"]["projects"]], ["barely-core"])
 
+    def test_module_jar_name(self):
+        self.assertEqual(modci.module_jar_name({"id": "demo"}, "forge-1.20.1", "2026.12.2"), "demo-forge-mc1.20.1-2026.12.2.jar")
+
     def test_upload_plan_refuses_foreign_jar(self):
         with self.assertRaises(SystemExit):
             modci.upload_plan(modci.config(self.root), [Path("other.jar")], "2026.12.2", [])

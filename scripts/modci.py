@@ -148,6 +148,7 @@ def selftest(root, args):
     if args.dir in cfg.get("skip", []):
         print(f"self test is switched off for {args.dir} in mod.json")
         return
+    cfg = {**cfg, **cfg.get("modules", {}).get(args.dir, {})}
     run = folder / "run"
     run.mkdir(exist_ok=True)
     shutil.rmtree(run / "world", ignore_errors=True)
@@ -223,6 +224,11 @@ def collect(root, args):
     print(target)
 
 
+def module_jar_name(cfg, module, version):
+    loader, mc = MODULE_NAME.match(module).groups()
+    return f"{cfg['id']}-{loader}-mc{mc}-{version}.jar"
+
+
 def request(url, data=None, headers=None):
     token = os.environ.get("CURSEFORGE_TOKEN", "")
     if not token:
@@ -276,6 +282,14 @@ def publish(root, args):
     project = int(cfg.get("curseforge", {}).get("project_id") or 0)
     if not project and not args.dry_run:
         sys.exit("curseforge.project_id is not set in .github/mod.json")
+    for target, source in cfg.get("jar_from", {}).items():
+        # one module ships another module's jar (ModJS: the Forge 1.20.1 jar is the one that loads on NeoForge 1.20.1)
+        src = Path(args.jars) / module_jar_name(cfg, source, args.version)
+        dst = Path(args.jars) / module_jar_name(cfg, target, args.version)
+        if dst.is_file():
+            if not src.is_file():
+                sys.exit(f"{target} ships {source}'s jar, so both must be released together at {args.version}")
+            shutil.copy(src, dst)
     items = upload_plan(cfg, list(Path(args.jars).glob("*.jar")), args.version, request(f"{API}/game/versions"))
     changelog = Path(args.changelog).read_text(encoding="utf-8")
     for jar, meta in items:
