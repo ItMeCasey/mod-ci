@@ -7,6 +7,11 @@ on:
         description: The mod-ci tag the caller pins (same as the tag after @ in its `uses`)
         type: string
         required: true
+      description_lint:
+        description: "CurseForge description lint: warn (print problems) or block (fail the build). Warn while descriptions are being migrated."
+        type: string
+        default: warn
+        required: false
 
 permissions:
   contents: read
@@ -36,6 +41,8 @@ jobs:
       - name: Barely Core is used, not rewritten
         run: |
           if [ -f scripts/check_core_usage.py ]; then python3 scripts/check_core_usage.py; fi
+      - name: CurseForge description lint
+        run: python3 -I .mod-ci/scripts/description_lint.py curseforge/DESCRIPTION.md --mode "${{ inputs.description_lint }}"
 
   build:
     name: ${{ matrix.name }}
