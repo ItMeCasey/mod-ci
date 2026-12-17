@@ -157,6 +157,10 @@ jobs:
           pattern: api-*
           path: dist-api
           merge-multiple: true
+      - name: Jars that ship from another module
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: python3 -I .mod-ci/scripts/modci.py jar-from dist --version "$VERSION"
       - name: Release notes
         env:
           VERSION: ${{ needs.plan.outputs.version }}

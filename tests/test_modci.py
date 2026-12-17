@@ -1,4 +1,4 @@
-import argparse, json, subprocess, sys, tempfile, unittest, zipfile
+import argparse, io, json, subprocess, sys, tarfile, tempfile, unittest, zipfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import modci
@@ -258,6 +258,51 @@ class Repo(unittest.TestCase):
         finally:
             modci.ssh = real
         self.assertEqual(calls, ["exists demo 26.3-neoforge-2026.12.2", "put demo 26.3-neoforge-2026.12.2"])
+
+    def jar_from_dist(self):
+        path = self.root / ".github/mod.json"
+        cfg = json.loads(path.read_text())
+        cfg["jar_from"] = {"neoforge-1.20.1": "forge-1.20.1"}
+        path.write_text(json.dumps(cfg))
+        dist = self.root / "dist"
+        dist.mkdir()
+        (dist / "demo-forge-mc1.20.1-2026.12.2.jar").write_bytes(b"reobfuscated")
+        (dist / "demo-neoforge-mc1.20.1-2026.12.2.jar").write_bytes(b"development names")
+        return dist
+
+    def test_jar_from_replaces_the_jar(self):
+        dist = self.jar_from_dist()
+        modci.main(["--root", str(self.root), "jar-from", str(dist), "--version", "2026.12.2"])
+        self.assertEqual((dist / "demo-neoforge-mc1.20.1-2026.12.2.jar").read_bytes(), b"reobfuscated")
+
+    def test_jar_from_needs_the_source_jar(self):
+        dist = self.jar_from_dist()
+        (dist / "demo-forge-mc1.20.1-2026.12.2.jar").unlink()
+        with self.assertRaises(SystemExit):
+            modci.main(["--root", str(self.root), "jar-from", str(dist), "--version", "2026.12.2"])
+
+    def test_maven_gets_the_jar_from_the_other_module(self):
+        dist = self.jar_from_dist()
+        put = {}
+        def fake(command, data=None):
+            if data:
+                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                    for m in tar:
+                        if m.name.endswith(".jar"):
+                            put[m.name] = tar.extractfile(m).read()
+            return subprocess.CompletedProcess([], 0, b"no", b"")
+        real, modci.ssh = modci.ssh, fake
+        try:
+            modci.maven(self.root, argparse.Namespace(jars=str(dist), version="2026.12.2", dry_run=False, api=False))
+        finally:
+            modci.ssh = real
+        self.assertEqual(put, {"demo-1.20.1-forge-2026.12.2.jar": b"reobfuscated", "demo-1.20.1-neoforge-2026.12.2.jar": b"reobfuscated"})
+
+    def test_workflow_applies_jar_from_before_anything_is_published(self):
+        text = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        swap = text.index("modci.py jar-from dist")
+        for later in ["gh release create", "modci.py maven dist", "modci.py publish dist"]:
+            self.assertLess(swap, text.index(later), later)
 
     def test_upload_plan_refuses_foreign_jar(self):
         with self.assertRaises(SystemExit):

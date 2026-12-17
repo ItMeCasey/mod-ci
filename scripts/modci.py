@@ -11,6 +11,7 @@ that hold a gradle.properties, so a new port is picked up without touching CI.
   modci.py jdk-update                            rewrite gradle/jdks.json if Temurin has newer builds; prints what changed
   modci.py collect DIR OUT                       copy the module's shippable jar to OUT under its release name
   modci.py maven JARS --version V [--dry-run]    put the release jars on our private Maven as com.itmecasey:<id>:<mc>-<loader>-<V>
+  modci.py jar-from JARS --version V             replace the jars that mod.json's jar_from says come from another module
   modci.py preflight --version V                 resolve the CurseForge upload plan from the module names, before anything is built
   modci.py verify JARS --version V               check that JARS holds exactly the jars this version releases
   modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run] [--record TAG]
@@ -575,6 +576,23 @@ def multipart(metadata, jar):
     return body, f"multipart/form-data; boundary={boundary}"
 
 
+def apply_jar_from(cfg, jars, version):
+    """One module ships another module's jar (NeoForge 1.20.1 ships the Forge 1.20.1 jar, the one that loads in a real game).
+    The release workflow runs this before anything is published; maven and publish run it too. Running it twice changes nothing."""
+    for target, source in cfg.get("jar_from", {}).items():
+        src = Path(jars) / module_jar_name(cfg, source, version)
+        dst = Path(jars) / module_jar_name(cfg, target, version)
+        if dst.is_file():
+            if not src.is_file():
+                sys.exit(f"{target} ships {source}'s jar, so both must be released together at {version}")
+            shutil.copy(src, dst)
+            print(f"{dst.name} is a copy of {src.name}")
+
+
+def jar_from(root, args):
+    apply_jar_from(config(root), args.jars, args.version)
+
+
 def publish(root, args):
     cfg = config(root)
     project = int(cfg.get("curseforge", {}).get("project_id") or 0)
@@ -583,14 +601,7 @@ def publish(root, args):
         return
     if not project and not args.dry_run:
         sys.exit("curseforge.project_id is not set in .github/mod.json")
-    for target, source in cfg.get("jar_from", {}).items():
-        # one module ships another module's jar (ModJS: the Forge 1.20.1 jar is the one that loads on NeoForge 1.20.1)
-        src = Path(args.jars) / module_jar_name(cfg, source, args.version)
-        dst = Path(args.jars) / module_jar_name(cfg, target, args.version)
-        if dst.is_file():
-            if not src.is_file():
-                sys.exit(f"{target} ships {source}'s jar, so both must be released together at {args.version}")
-            shutil.copy(src, dst)
+    apply_jar_from(cfg, args.jars, args.version)
     known = minecraft_versions(request(f"{API}/game/versions"), request(f"{API}/game/version-types"))
     items = upload_plan(cfg, list(Path(args.jars).glob("*.jar")), args.version, known)
     # files that got through before an upload run failed, so that running it again does not upload them twice
@@ -663,6 +674,8 @@ def maven(root, args):
         print("Maven upload is switched off in mod.json")
         return
     api = cfg["maven_api"] if args.api else None
+    if not api:
+        apply_jar_from(cfg, args.jars, args.version)
     artifact = api["artifact"] if api else cfg.get("maven", {}).get("artifact", cfg["id"])
     pattern = re.compile(rf"^{re.escape(cfg['id'])}-(fabric|forge|neoforge)-mc(\d+(?:\.\d+)+)-{re.escape(args.version)}\.jar$")
     jars = sorted(Path(args.jars).glob("*.jar"))
@@ -731,6 +744,9 @@ def main(argv=None):
     p = sub.add_parser("verify")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
+    p = sub.add_parser("jar-from")
+    p.add_argument("jars")
+    p.add_argument("--version", required=True)
     p = sub.add_parser("publish")
     p.add_argument("--record", default="", help="GitHub release tag that remembers which jars are already uploaded")
     p.add_argument("jars")
@@ -739,7 +755,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
+    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":
