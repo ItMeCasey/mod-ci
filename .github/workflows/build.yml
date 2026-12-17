@@ -8,9 +8,9 @@ on:
         type: string
         required: true
       description_lint:
-        description: "CurseForge description lint: warn (print problems) or block (fail the build). Warn while descriptions are being migrated."
+        description: "CurseForge description lint: warn (print problems) or block (fail the build). Blocks by default."
         type: string
-        default: warn
+        default: block
         required: false
 
 permissions:
