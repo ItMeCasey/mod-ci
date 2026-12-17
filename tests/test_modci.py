@@ -264,5 +264,15 @@ class Repo(unittest.TestCase):
             modci.upload_plan(modci.config(self.root), [Path("other.jar")], "2026.12.2", [])
 
 
+class AlsoLoaders(unittest.TestCase):
+    def test_one_file_tagged_for_a_second_loader(self):
+        names = ["1.20.1", "Forge", "NeoForge", "Client", "Server", "Java 17"]
+        versions = [{"id": i, "name": n} for i, n in enumerate(names)]
+        cfg = {"id": "demo", "name": "Demo", "curseforge": {"also_loaders": {"forge-1.20.1": ["neoforge"]}}}
+        [(_, meta)] = modci.upload_plan(cfg, [Path("demo-forge-mc1.20.1-2026.12.2.jar")], "2026.12.2", versions)
+        self.assertEqual(meta["gameVersions"], [0, 1, 2, 3, 4, 5])
+        self.assertIn("Forge and NeoForge 1.20.1", meta["displayName"])
+
+
 if __name__ == "__main__":
     unittest.main()
