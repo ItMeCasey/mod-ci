@@ -479,6 +479,7 @@ def upload_plan(cfg, jars, version, game_versions):
     pattern = re.compile(rf"^{re.escape(cfg['id'])}-(fabric|forge|neoforge)-mc(\d+(?:\.\d+)+)-{re.escape(version)}\.jar$")
     cf = cfg.get("curseforge", {})
     result = []
+    by_hash = {}
     for jar in sorted(jars):
         m = pattern.match(jar.name)
         if not m:
@@ -491,10 +492,29 @@ def upload_plan(cfg, jars, version, game_versions):
         slugs = list(dict.fromkeys(cf.get("requires", []) + cf.get("requires_by_loader", {}).get(loader, [])
                                    + cf.get("requires_by_build", {}).get(f"{loader}-{mc}", [])))
         optional = cf.get("optional_by_build", {}).get(f"{loader}-{mc}", [])
-        meta = {"displayName": f"{cfg['name']} {version} ({' and '.join([LOADERS[loader], *extra])} {mc})", "gameVersions": ids, "changelogType": "markdown"}
+        label = f"{' and '.join([LOADERS[loader], *extra])} {mc}"
+        meta = {"displayName": f"{cfg['name']} {version} ({label})", "gameVersions": ids, "changelogType": "markdown"}
         relations = [{"slug": s, "type": "requiredDependency"} for s in slugs] + [{"slug": s, "type": "optionalDependency"} for s in optional]
         if relations:
             meta["relations"] = {"projects": relations}
+        digest = hashlib.sha256(jar.read_bytes()).hexdigest() if jar.is_file() else None
+        dedupe_key = (loader, digest) if digest else None
+        if dedupe_key and dedupe_key in by_hash:
+            kept_jar, kept_meta, labels = by_hash[dedupe_key]
+            kept_meta["gameVersions"] = list(dict.fromkeys(kept_meta["gameVersions"] + ids))
+            if label not in labels:
+                labels.append(label)
+                kept_meta["displayName"] = f"{cfg['name']} {version} ({', '.join(labels)})"
+            if relations:
+                existing_rels = {r["slug"]: r["type"] for r in kept_meta.get("relations", {}).get("projects", [])}
+                for r in relations:
+                    if existing_rels.get(r["slug"]) != "requiredDependency":
+                        existing_rels[r["slug"]] = r["type"]
+                kept_meta["relations"] = {"projects": [{"slug": s, "type": t} for s, t in existing_rels.items()]}
+            print(f"deduped {jar.name} into {kept_jar.name} (identical sha256 {digest[:12]})")
+            continue
+        if dedupe_key:
+            by_hash[dedupe_key] = (jar, meta, [label])
         result.append((jar, meta))
     if not result:
         sys.exit("there are no jars to upload")

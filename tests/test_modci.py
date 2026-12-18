@@ -318,6 +318,21 @@ class AlsoLoaders(unittest.TestCase):
         self.assertEqual(meta["gameVersions"], [0, 1, 2, 3, 4, 5])
         self.assertIn("Forge and NeoForge 1.20.1", meta["displayName"])
 
+    def test_upload_plan_dedupes_identical_jars(self):
+        names = ["26.1.2", "26.2", "NeoForge", "Client", "Server", "Java 25"]
+        versions = [{"id": i, "name": n} for i, n in enumerate(names)]
+        cfg = {"id": "demo", "name": "Demo", "curseforge": {}}
+        with tempfile.TemporaryDirectory() as d:
+            j1 = Path(d) / "demo-neoforge-mc26.1.2-2026.12.2.jar"
+            j2 = Path(d) / "demo-neoforge-mc26.2-2026.12.2.jar"
+            j1.write_bytes(b"identical-jar-bytes")
+            j2.write_bytes(b"identical-jar-bytes")
+            planned = modci.upload_plan(cfg, [j1, j2], "2026.12.2", versions)
+        self.assertEqual(len(planned), 1)
+        _, meta = planned[0]
+        self.assertEqual(meta["gameVersions"], [0, 2, 3, 4, 5, 1])
+        self.assertEqual(meta["displayName"], "Demo 2026.12.2 (NeoForge 26.1.2, NeoForge 26.2)")
+
 
 if __name__ == "__main__":
     unittest.main()
