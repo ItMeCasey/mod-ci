@@ -21,6 +21,10 @@ on:
         description: 'Upload the jars of this existing release tag without building (for example v2026.12.2)'
         type: string
         default: ''
+      targets:
+        description: 'Optional comma-separated loaders or targets to build/release (e.g. forge-26.3 or forge)'
+        type: string
+        default: ''
 permissions:
   contents: write
 jobs:
@@ -32,4 +36,5 @@ jobs:
       publish: ${{ inputs.publish || false }}
       dry_run: ${{ inputs.dry_run || false }}
       from_release: ${{ inputs.from_release || '' }}
+      targets: ${{ inputs.targets || '' }}
     secrets: inherit

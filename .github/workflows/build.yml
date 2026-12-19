@@ -12,6 +12,11 @@ on:
         type: string
         default: block
         required: false
+      targets:
+        description: "Optional comma-separated loaders or targets to build (e.g. forge-26.3 or forge)"
+        type: string
+        default: ''
+        required: false
 
 permissions:
   contents: read
@@ -35,7 +40,8 @@ jobs:
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
           SHA: ${{ github.sha }}
-        run: python3 -I .mod-ci/scripts/modci.py plan build --before "$BEFORE" --sha "$SHA"
+          TARGETS: ${{ inputs.targets }}
+        run: python3 -I .mod-ci/scripts/modci.py plan build --before "$BEFORE" --sha "$SHA" --targets "$TARGETS"
       - name: The mod's own checks
         run: python3 -I .mod-ci/scripts/modci.py check
       - name: Barely Core is used, not rewritten

@@ -3,9 +3,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Optional comma-separated loaders or targets to build (e.g. forge-26.3 or forge)'
+        type: string
+        default: ''
 jobs:
   ci:
     uses: ItMeCasey/mod-ci/.github/workflows/build.yml@@CI_REF@
     with:
       ci_ref: @CI_REF@
+      targets: ${{ inputs.targets || '' }}
     secrets: inherit

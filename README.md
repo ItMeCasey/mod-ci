@@ -32,8 +32,10 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
 
    More options: `"strip_from_jar": "<regex>"` removes matching entries (self-test classes in the main source set) from the player jar;
    `"layout": "versions/mc{mc}/{loader}"` for modules in other folders; `"single": {"java": [21, 25], "tasks": [...]}` for a mod that builds
-   every target from one root Gradle build into `build/release/`; `"tasks"`, `"after_build"`, `"after_collect"`, `"subprojects"`, `"jar_suffix"`;
-   and `"maven_api": {"artifact": "bei-api", "package": "com/itmecasey/bei/api/"}` to publish an API jar too.
+   from one root Gradle project into `build/release/` (when `versions/<loader>-<mc>` subprojects exist, each target runs as its own parallel
+   job with `-Ptarget=<subproject>` and `releaseJar_<subproject>`, and `shared/<subdir>` edits rebuild only referencing targets; optional
+   `"target_task"` template supports `{target}`, `{loader}`, and `{mc}`); `"tasks"`, `"after_build"`, `"after_collect"`, `"subprojects"`,
+   `"jar_suffix"`; and `"maven_api": {"artifact": "bei-api", "package": "com/itmecasey/bei/api/"}` to publish an API jar too.
 
    Leave `selftest` out if the mod has none. The self test passes when the server prints `SELFTEST DONE failures=0`.
 3. Two caller workflows, pinned to a tag of this repo (see `templates/`).
@@ -42,12 +44,13 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
 ## What it does
 
 - **Push or pull request:** builds, unit-tests and self-tests only the modules whose code changed. Docs and branding changes build nothing.
-- **Tag `v<version>`:** builds the modules whose `mod_version` equals the tag, makes a GitHub prerelease and uploads
+- **Tag `v<version>`:** builds the modules whose `mod_version` equals the tag in parallel (`fail-fast: false`, so one broken loader does not cancel the rest), makes a GitHub prerelease and uploads
   `<id>-<loader>-mc<minecraft>-<version>.jar` for each to CurseForge as beta.
+- **Per-jar tracking:** `plan`, `github-release`, `maven`, and `publish` append Markdown status tables to `$GITHUB_STEP_SUMMARY` showing every jar's build, release, Maven coordinate, and CurseForge status.
 - **The same tag** also puts each jar on our private Maven as `com.itmecasey:<id>:<minecraft>-<loader>-<version>` (and any `maven_api` jar under `maven_api.artifact`). A version already there is never overwritten. `"maven": false` in `mod.json` switches it off.
 - **Maven checks:** `maven_lint.py` runs on pushes, pull requests, and releases (blocking `local-maven`, worktree/local paths, and local `barelycore` jar dependencies; warning on legacy `libs/` internal jars). `maven-preflight` runs in `plan` before building any release module, verifying `MAVEN_SSH_*` secrets and the droplet allowlist (`/etc/imc-maven-artifacts`) for both the mod artifact and `maven_api.artifact`. Missing `MAVEN_SSH_*` secrets fail the release unless `"maven": false` is set in `.github/mod.json`.
-- **Manual release run:** tick `dry_run` to check the upload plan against CurseForge without building or uploading. Put a tag in
-  `from_release` to upload the jars already on that GitHub release, without building them again (add `dry_run` to only look).
+- **Manual build or release run:** pass `targets` (comma-separated, e.g. `forge-26.3`, `forge`, or `26.3`) to build or release just a subset of loaders/versions; on a release with `targets`, the existing GitHub release asset(s) are replaced (`--clobber`) while leaving untouched jars alone (and `jar_from` source modules are automatically included). Tick `dry_run` to check the upload plan against CurseForge without building or uploading. Put a tag in
+  `from_release` to upload the jars already on that GitHub release, without building them again (add `dry_run` to only look, or `targets` to upload only selected jars).
 - **A failed upload run can just be run again:** each file that reaches CurseForge is recorded in the GitHub release's notes (as an
   HTML comment) and skipped next time. The CurseForge game version ids are resolved before the builds start.
 

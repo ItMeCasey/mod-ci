@@ -4,16 +4,17 @@
 A mod describes itself in .github/mod.json (see README.md). Modules are the top-level folders named <loader>-<minecraft>
 that hold a gradle.properties, so a new port is picked up without touching CI.
 
-  modci.py plan build --before SHA --sha SHA     modules whose code changed
-  modci.py plan release --tag v2026.12.1         modules whose own mod_version equals the tag
-  modci.py selftest DIR                          boot the module's headless self test
-  modci.py jdks DIR CACHE                        fetch the pinned JDKs a module needs (gradle/jdks.json) and report their paths
-  modci.py jdk-update                            rewrite gradle/jdks.json if Temurin has newer builds; prints what changed
-  modci.py collect DIR OUT                       copy the module's shippable jar to OUT under its release name
-  modci.py maven JARS --version V [--dry-run]    put the release jars on our private Maven as com.itmecasey:<id>:<mc>-<loader>-<V>
-  modci.py jar-from JARS --version V             replace the jars that mod.json's jar_from says come from another module
-  modci.py preflight --version V                 resolve the CurseForge upload plan from the module names, before anything is built
-  modci.py verify JARS --version V               check that JARS holds exactly the jars this version releases
+  modci.py plan build --before SHA --sha SHA [--targets T]     modules whose code changed (or explicit targets)
+  modci.py plan release --tag v2026.12.1 [--targets T]         modules whose own mod_version equals the tag
+  modci.py selftest DIR                                        boot the module's headless self test
+  modci.py jdks DIR CACHE                                      fetch the pinned JDKs a module needs (gradle/jdks.json) and report their paths
+  modci.py jdk-update                                          rewrite gradle/jdks.json if Temurin has newer builds; prints what changed
+  modci.py collect DIR OUT                                     copy the module's shippable jar to OUT under its release name
+  modci.py github-release JARS --version V --notes FILE [--tag TAG] [--clobber]
+  modci.py maven JARS --version V [--dry-run]                  put the release jars on our private Maven as com.itmecasey:<id>:<mc>-<loader>-<V>
+  modci.py jar-from JARS --version V                           replace the jars that mod.json's jar_from says come from another module
+  modci.py preflight --version V [--targets T]                 resolve the CurseForge upload plan from the module names, before anything is built
+  modci.py verify JARS --version V [--targets T] [--prune]     check that JARS holds exactly the jars this version releases
   modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run] [--record TAG]
 """
 import argparse
@@ -37,12 +38,21 @@ from pathlib import Path
 
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
 MODULE_NAME = re.compile(r"^(fabric|forge|neoforge)-(\d+(?:\.\d+)+)$")
+SINGLE_TARGET = re.compile(r"^(fabric|forge|neoforge)-(\d+(?:_\d+)+)$")
 VERSION_DIR = re.compile(r"^version-(\d+(?:\.\d+)*)$")
 NO_BUILD_TOP = {"art", "branding", "curseforge", "dist", "docs", "gallery", "licenses", "release", "sound-review", "wiki", ".claude", ".vscode", ".idea"}
 NO_BUILD_GITHUB = ("workflows/", "ISSUE_TEMPLATE/", "scripts/", "mod.json")
 NO_BUILD_FILES = {".gitignore", ".gitattributes", "LICENSE", ".mod-flow.json"}
 MODULE_NOISE = {"build", "run", "runs", "run-data", ".gradle", "logs", "crash-reports"}
 API = "https://minecraft.curseforge.com/api"
+
+
+def write_summary(text):
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(text.rstrip("\n") + "\n\n")
 
 
 def config(root):
@@ -66,9 +76,16 @@ def module_pattern(cfg):
 
 
 def module_info(cfg, folder):
-    """(loader, minecraft) of a module folder; a single-build mod is one module called '.'."""
-    if folder == "." and "single" in cfg:
-        return "all", "all"
+    """(loader, minecraft) of a module folder; a single-build mod is either '.' or 'versions/<loader>-<mc>'."""
+    if "single" in cfg:
+        if folder == ".":
+            return "all", "all"
+        parts = folder.split("/")
+        if len(parts) == 2 and parts[0] == "versions":
+            m = SINGLE_TARGET.match(parts[1])
+            if m:
+                return m.group(1), m.group(2).replace("_", ".")
+        sys.exit(f"not a module folder: {folder}")
     m = module_pattern(cfg).match(folder)
     if not m:
         sys.exit(f"not a module folder: {folder}")
@@ -77,6 +94,23 @@ def module_info(cfg, folder):
 
 def modules(root, cfg):
     if "single" in cfg:
+        versions_dir = root / "versions"
+        if versions_dir.is_dir():
+            found = []
+            for child in sorted(versions_dir.iterdir()):
+                if not child.is_dir():
+                    continue
+                m = SINGLE_TARGET.match(child.name)
+                if not m:
+                    continue
+                if not ((child / "build.gradle.kts").is_file() or (child / "build.gradle").is_file()):
+                    continue
+                loader, mc = m.group(1), m.group(2).replace("_", ".")
+                folder = f"versions/{child.name}"
+                java = cfg.get("java", {}).get(folder, default_java(mc))
+                found.append({"dir": folder, "name": f"{loader}-{mc}", "loader": loader, "mc": mc, "java": java})
+            if found:
+                return found
         return [{"dir": ".", "name": "all", "loader": "all", "mc": "all", "java": int(cfg["single"]["java"][-1])}]
     pattern = module_pattern(cfg)
     glob = cfg.get("layout", "{loader}-{mc}").replace("{loader}", "*").replace("{mc}", "*")
@@ -91,7 +125,51 @@ def modules(root, cfg):
     return found
 
 
-def modules_for(path, mods, subprojects=()):
+def shared_sources_map(root, mods):
+    """Map shared/<subdir> names to the set of versions/<target> modules referencing them."""
+    mapping = {}
+    for m in mods:
+        if not m["dir"].startswith("versions/"):
+            continue
+        mod_dir = root / m["dir"]
+        for name in ("build.gradle.kts", "build.gradle"):
+            script = mod_dir / name
+            if script.is_file():
+                text = script.read_text(encoding="utf-8", errors="replace")
+                for sub in re.findall(r'shared/([^/"\'\s)]+)', text):
+                    mapping.setdefault(sub, set()).add(m["dir"])
+    return mapping
+
+
+def filter_modules(mods, targets_expr, jar_from=None):
+    """Filter modules by comma/space-separated targets (dir, name, loader-mc, loader, or mc)."""
+    tokens = [t.strip() for t in re.split(r"[,\s]+", targets_expr or "") if t.strip()]
+    if not tokens:
+        return mods
+    selected = set()
+    for raw in tokens:
+        tok = raw.lower()
+        norm = tok.replace("_", ".")
+        hits = [
+            m["dir"] for m in mods
+            if tok in (m["dir"].lower(), m["name"].lower(), f"{m['loader']}-{m['mc']}".lower(), m["loader"].lower(), m["mc"].lower())
+            or norm in (m["dir"].lower(), m["name"].lower(), f"{m['loader']}-{m['mc']}".lower(), m["loader"].lower(), m["mc"].lower())
+        ]
+        if not hits:
+            avail = ", ".join(m["name"] for m in mods)
+            sys.exit(f"unknown target '{raw}'. Available targets: {avail}")
+        selected.update(hits)
+    if jar_from:
+        by_dir = {m["dir"]: m for m in mods}
+        for target_dir in list(selected):
+            src_dir = jar_from.get(target_dir)
+            if src_dir and src_dir in by_dir and src_dir not in selected:
+                print(f"including {src_dir} because {target_dir} ships its jar via jar_from")
+                selected.add(src_dir)
+    return [m for m in mods if m["dir"] in selected]
+
+
+def modules_for(path, mods, subprojects=(), shared_map=None):
     """Names of the modules a changed path can affect. Anything not understood affects all of them."""
     everything = {m["dir"] for m in mods}
     path = path.replace("\\", "/")
@@ -107,6 +185,10 @@ def modules_for(path, mods, subprojects=()):
     top = parts[0]
     if MODULE_NAME.match(top):
         return set()  # a module that was deleted
+    if everything != {"."} and top == "versions" and len(parts) > 1 and SINGLE_TARGET.match(parts[1]):
+        return set()  # a deleted single-build target directory
+    if shared_map and top == "shared" and len(parts) > 1 and parts[1] in shared_map:
+        return set(shared_map[parts[1]])
     v = VERSION_DIR.match(top)
     if v and everything != {"."}:
         base = v.group(1)
@@ -130,17 +212,21 @@ def changed_files(root, before, sha):
     return [line for line in out.stdout.splitlines() if line.strip()]
 
 
-def mod_version(root, module):
-    props = root / module / "gradle.properties"
-    if props.is_file():
-        m = re.search(r"^mod_version\s*=\s*(\S+)", props.read_text(encoding="utf-8"), re.M)
-        if m:
-            return m.group(1)
-    build = root / module / "build.gradle"
-    if build.is_file():
-        m = re.search(r"""^version\s*=\s*['"](\d{4}\.\d+\.\d+)['"]""", build.read_text(encoding="utf-8"), re.M)
-        if m:
-            return m.group(1)
+def mod_version(root, module, fallback_root=False):
+    candidates = [root / module]
+    if fallback_root and module != ".":
+        candidates.append(root)
+    for base in candidates:
+        props = base / "gradle.properties"
+        if props.is_file():
+            m = re.search(r"^mod_version\s*=\s*(\S+)", props.read_text(encoding="utf-8"), re.M)
+            if m:
+                return m.group(1)
+        build_file = base / "build.gradle"
+        if build_file.is_file():
+            m = re.search(r"""^version\s*=\s*['"](\d{4}\.\d+\.\d+)['"]""", build_file.read_text(encoding="utf-8"), re.M)
+            if m:
+                return m.group(1)
     return None
 
 
@@ -157,9 +243,19 @@ def module_env(cfg, folder):
 def build(root, args):
     cfg = config(root)
     env = module_env(cfg, args.dir)
-    folder = root / args.dir
-    tasks = cfg.get("single", {}).get("tasks") or cfg.get("tasks", ["build"])
-    command = ["bash", "./gradlew", *tasks, "--no-daemon"]
+    if "single" in cfg and args.dir != ".":
+        loader, mc = module_info(cfg, args.dir)
+        subproject = Path(args.dir).name
+        folder = root
+        raw_tasks = cfg["single"].get("tasks") or ["buildReleaseJars"]
+        target_task = cfg["single"].get("target_task")
+        replacement = target_task.format(target=subproject, loader=loader, mc=mc) if target_task else f"releaseJar_{subproject}"
+        tasks = [replacement if t == "buildReleaseJars" else t for t in raw_tasks]
+        command = ["bash", "./gradlew", f"-Ptarget={subproject}", *tasks, "--no-daemon"]
+    else:
+        folder = root / args.dir
+        tasks = cfg.get("single", {}).get("tasks") or cfg.get("tasks", ["build"])
+        command = ["bash", "./gradlew", *tasks, "--no-daemon"]
     (folder / "gradlew").chmod(0o755)
     if subprocess.run(command, cwd=folder).returncode != 0:
         # Maven Central and the loaders' servers sometimes refuse GitHub's runners for a minute.
@@ -178,7 +274,8 @@ def check(root, args):
 
 def prebuild(root, args):
     cfg = config(root)
-    shell(cfg.get("before_build", []), root / args.dir, module_env(cfg, args.dir))
+    cwd = root if "single" in cfg else root / args.dir
+    shell(cfg.get("before_build", []), cwd, module_env(cfg, args.dir))
 
 
 JDKS = Path(__file__).resolve().parents[1] / "gradle" / "jdks.json"
@@ -251,27 +348,40 @@ def plan(root, args):
     if not mods:
         sys.exit("no module folders found")
     version = ""
+    fallback = "single" in cfg
     if args.mode == "build":
-        files = changed_files(root, args.before, args.sha)
-        if files is None:
-            picked = mods
+        if args.targets:
+            picked = filter_modules(mods, args.targets)
         else:
-            sub_ = cfg.get("subprojects", [])
-            names = set().union(*(modules_for(f, mods, sub_) for f in files)) if files else set()
-            picked = [m for m in mods if m["dir"] in names]
+            files = changed_files(root, args.before, args.sha)
+            if files is None:
+                picked = mods
+            else:
+                sub_ = cfg.get("subprojects", [])
+                smap = shared_sources_map(root, mods)
+                names = set().union(*(modules_for(f, mods, sub_, smap) for f in files)) if files else set()
+                picked = [m for m in mods if m["dir"] in names]
     else:
         version = (args.tag or "").removeprefix("v")
         if not re.fullmatch(r"\d{4}\.\d{1,2}\.\d+", version):
-            found = {mod_version(root, m["dir"]) for m in mods} - {None}
+            found = {mod_version(root, m["dir"], fallback_root=fallback) for m in mods} - {None}
             if not found:
                 sys.exit("no module has a mod_version")
             version = max(found, key=lambda v: [int(x) for x in re.findall(r"\d+", v)])
-        picked = [m for m in mods if mod_version(root, m["dir"]) == version]
+        picked = [m for m in mods if mod_version(root, m["dir"], fallback_root=fallback) == version]
         if not picked:
             sys.exit(f"no module has mod_version={version}, so there is nothing to release")
+        if args.targets:
+            picked = filter_modules(picked, args.targets, jar_from=cfg.get("jar_from"))
     out = {"matrix": json.dumps({"include": picked}), "any": "true" if picked else "false", "version": version}
     lines = [f"{k}={v}" for k, v in out.items()]
     print("\n".join(lines))
+    rows = ["### Build Plan", "", "| Target | Loader | Minecraft | Java |", "| --- | --- | --- | --- |"]
+    for m in picked:
+        rows.append(f"| `{m['name']}` | {m['loader']} | {m['mc']} | {m['java']} |")
+    if not picked:
+        rows.append("| *(none)* | - | - | - |")
+    write_summary("\n".join(rows))
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as fh:
@@ -382,10 +492,23 @@ def check_contents(cfg, jar):
 
 def collect(root, args):
     cfg = config(root)
-    version = mod_version(root, args.dir)
+    version = mod_version(root, args.dir, fallback_root="single" in cfg)
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     if "single" in cfg:
+        if args.dir != ".":
+            loader, mc = module_info(cfg, args.dir)
+            pattern = re.compile(rf"-{re.escape(loader)}-{re.escape(mc)}-{re.escape(version)}\.jar$")
+            found = [j for j in sorted(root.glob(cfg["single"].get("jars", "build/release/*.jar"))) if pattern.search(j.name)]
+            if len(found) != 1:
+                sys.exit(f"expected one release jar for {loader}-{mc} at version {version}, found {[p.name for p in found]}")
+            target = out / f"{cfg['id']}-{loader}-mc{mc}-{version}.jar"
+            shutil.copy(found[0], target)
+            strip_jar(cfg, target)
+            check_contents(cfg, target)
+            print(target)
+            shell(cfg.get("after_collect", []), root, {**module_env(cfg, args.dir), "JAR": target.as_posix(), "VERSION": version})
+            return
         pattern = re.compile(rf"-(fabric|neoforge|forge)-(\d+(?:\.\d+)+)-{re.escape(version)}\.jar$")
         found = sorted(root.glob(cfg["single"].get("jars", "build/release/*.jar")))
         if not found:
@@ -524,19 +647,23 @@ def upload_plan(cfg, jars, version, game_versions):
     return result
 
 
-def release_jar_names(root, cfg, version):
-    """The jar names this version releases, or None for a single-build mod, whose names are only known after the build."""
-    if "single" in cfg:
+def release_jar_names(root, cfg, version, targets=""):
+    """The jar names this version releases, or None for a legacy single-build mod whose names are only known after the build."""
+    mods = modules(root, cfg)
+    if "single" in cfg and all(m["dir"] == "." for m in mods):
         return None
-    picked = [m["dir"] for m in modules(root, cfg) if mod_version(root, m["dir"]) == version]
+    fallback = "single" in cfg
+    picked = [m for m in mods if mod_version(root, m["dir"], fallback_root=fallback) == version]
     if not picked:
         sys.exit(f"no module has mod_version={version}")
-    return sorted(module_jar_name(cfg, d, version) for d in picked)
+    if targets:
+        picked = filter_modules(picked, targets, jar_from=cfg.get("jar_from"))
+    return sorted(module_jar_name(cfg, m["dir"], version) for m in picked)
 
 
 def preflight(root, args):
     cfg = config(root)
-    names = release_jar_names(root, cfg, args.version)
+    names = release_jar_names(root, cfg, args.version, targets=args.targets)
     if names is None:
         print("preflight: a single-build mod's jars are only known after its build")
         return
@@ -549,8 +676,18 @@ def preflight(root, args):
 
 
 def verify(root, args):
-    expected = release_jar_names(root, config(root), args.version)
-    found = sorted(p.name for p in Path(args.jars).glob("*.jar"))
+    expected = release_jar_names(root, config(root), args.version, targets=args.targets)
+    jars_dir = Path(args.jars)
+    found = sorted(p.name for p in jars_dir.glob("*.jar"))
+    if args.prune and args.targets and expected is not None:
+        missing = sorted(set(expected) - set(found))
+        if missing:
+            sys.exit(f"the jars are not the ones {args.version} releases; missing {missing}, unexpected []")
+        for p in list(jars_dir.glob("*.jar")):
+            if p.name not in expected:
+                p.unlink()
+                print(f"pruned unselected jar {p.name}")
+        found = sorted(p.name for p in jars_dir.glob("*.jar"))
     if not found or expected is not None and found != expected:
         missing = sorted(set(expected or []) - set(found))
         extra = sorted(set(found) - set(expected or []))
@@ -616,6 +753,63 @@ def jar_from(root, args):
     apply_jar_from(config(root), args.jars, args.version)
 
 
+def resolve_release_tag(version, explicit_tag=""):
+    if explicit_tag:
+        return explicit_tag
+    for candidate in (f"v{version}", version):
+        if gh("release", "view", candidate, "--json", "tagName").returncode == 0:
+            return candidate
+    return f"v{version}"
+
+
+def github_release(root, args):
+    cfg = config(root)
+    tag = resolve_release_tag(args.version, args.tag)
+    jars = sorted(Path(args.jars).glob("*.jar"))
+    if not jars:
+        sys.exit("there are no jars for the GitHub release")
+    view = gh("release", "view", tag, "--json", "assets")
+    statuses = []
+    if view.returncode != 0:
+        if "release not found" not in view.stderr.lower():
+            sys.exit(f"could not read GitHub release {tag}: {view.stderr.strip()}")
+        created = gh("release", "create", tag, *[str(j) for j in jars], "--title", f"{cfg['name']} {args.version}", "--notes-file", args.notes, "--prerelease")
+        if created.returncode != 0:
+            sys.exit(f"could not create GitHub release {tag}: {created.stderr.strip()}")
+        for j in jars:
+            print(f"created {tag}: {j.name}")
+            statuses.append((j.name, f"{j.stat().st_size // 1024} KiB", "created"))
+    else:
+        existing = {a["name"] for a in json.loads(view.stdout).get("assets", [])}
+        if args.clobber:
+            up = gh("release", "upload", tag, *[str(j) for j in jars], "--clobber")
+            if up.returncode != 0:
+                sys.exit(f"could not upload jars to GitHub release {tag}: {up.stderr.strip()}")
+            for j in jars:
+                st = "replaced" if j.name in existing else "uploaded"
+                print(f"{st} {tag}: {j.name}")
+                statuses.append((j.name, f"{j.stat().st_size // 1024} KiB", st))
+        else:
+            missing = [j for j in jars if j.name not in existing]
+            if missing:
+                up = gh("release", "upload", tag, *[str(j) for j in missing])
+                if up.returncode != 0:
+                    sys.exit(f"could not upload missing jars to GitHub release {tag}: {up.stderr.strip()}")
+            missing_names = {j.name for j in missing}
+            for j in jars:
+                st = "uploaded" if j.name in missing_names else "already uploaded (kept)"
+                print(f"{st} {tag}: {j.name}")
+                statuses.append((j.name, f"{j.stat().st_size // 1024} KiB", st))
+    rows = [f"### GitHub Release (`{tag}`)", "", "| Jar | Size | Status |", "| --- | --- | --- |"]
+    for name, size, st in statuses:
+        rows.append(f"| `{name}` | {size} | {st} |")
+    write_summary("\n".join(rows))
+    out_file = os.environ.get("GITHUB_OUTPUT")
+    if out_file:
+        with open(out_file, "a", encoding="utf-8") as fh:
+            fh.write(f"tag={tag}\n")
+
+
 def publish(root, args):
     cfg = config(root)
     project = int(cfg.get("curseforge", {}).get("project_id") or 0)
@@ -631,17 +825,25 @@ def publish(root, args):
     listed = set(cfg.get("curseforge", {}).get("already_uploaded", {}).get(args.version, []))
     record = Record(args.record)
     done = listed | set(record.done)
-    for jar, _ in items:
+    summary_rows = []
+    for jar, meta in items:
         if jar.name in record.done:
             print(f"skipping {jar.name}: already uploaded as file id {record.done[jar.name]}")
+            summary_rows.append((jar.name, meta["displayName"], f"skipped (file id {record.done[jar.name]})"))
         elif jar.name in listed:
             print(f"skipping {jar.name}: listed in already_uploaded")
+            summary_rows.append((jar.name, meta["displayName"], "skipped (already_uploaded)"))
     items = [(jar, meta) for jar, meta in items if jar.name not in done]
     changelog = Path(args.changelog).read_text(encoding="utf-8")
     for jar, meta in items:
         meta.update(changelog=changelog, releaseType=args.release_type)
         print(f"{meta['displayName']}: {jar.name} ({jar.stat().st_size // 1024} KiB) ids {meta['gameVersions']} {meta.get('relations', '')} {args.release_type}")
     if args.dry_run:
+        for jar, meta in items:
+            summary_rows.append((jar.name, meta["displayName"], "dry run"))
+        table = ["### CurseForge Publish", "", "| Jar | Display Name | Status |", "| --- | --- | --- |"]
+        table.extend(f"| `{n}` | {d} | {s} |" for n, d, s in summary_rows)
+        write_summary("\n".join(table))
         print(f"dry run: nothing uploaded (project {project or 'not set'})")
         return
     def upload(jar, meta):
@@ -662,7 +864,11 @@ def publish(root, args):
                 meta["relations"] = {"projects": required}
             result = upload(jar, meta)
         print(f"uploaded {jar.name} as file id {result.get('id')}", flush=True)
+        summary_rows.append((jar.name, meta["displayName"], f"uploaded (file id {result.get('id')})"))
         record.add(jar.name, result.get("id"))
+    table = ["### CurseForge Publish", "", "| Jar | Display Name | Status |", "| --- | --- | --- |"]
+    table.extend(f"| `{n}` | {d} | {s} |" for n, d, s in summary_rows)
+    write_summary("\n".join(table))
 
 
 def maven_files(artifact, version, jar):
@@ -731,29 +937,38 @@ def maven(root, args):
     jars = sorted(Path(args.jars).glob("*.jar"))
     if not jars:
         sys.exit("there are no jars to put on the Maven")
+    summary_rows = []
     for jar in jars:
         m = pattern.match(jar.name)
         if not m:
             sys.exit(f"{jar.name} is not named {cfg['id']}-<loader>-mc<minecraft>-{args.version}.jar")
         version = f"{m.group(2)}-{m.group(1)}-{args.version}"
+        coord = f"com.itmecasey:{artifact}:{version}"
         if api:
             with zipfile.ZipFile(jar) as z:
                 outside = [n for n in z.namelist() if n.endswith(".class") and not n.startswith(api["package"])]
             if outside:
                 sys.exit(f"{artifact} must only hold classes under {api['package']}, found {outside[:3]}")
-        print(f"com.itmecasey:{artifact}:{version}")
+        print(coord)
         if args.dry_run:
+            summary_rows.append((jar.name, coord, "dry run"))
             continue
         out = ssh(f"exists {artifact} {version}")
         if out.returncode != 0:
             sys.exit(f"the Maven server refused {artifact}: {out.stderr.decode(errors='replace')[:300]}")
         if out.stdout.decode().strip() == "yes":
             print("  already on the server, left as it is")
+            summary_rows.append((jar.name, coord, "already on server (kept)"))
             continue
         done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes()))
         if done.returncode != 0:
             sys.exit(f"  upload failed: {done.stderr.decode(errors='replace')[:300]}")
         print("  uploaded")
+        summary_rows.append((jar.name, coord, "uploaded"))
+    heading = "### Maven API Publish" if api else "### Maven Publish"
+    table = [heading, "", "| Jar | Coordinate | Status |", "| --- | --- | --- |"]
+    table.extend(f"| `{n}` | `{c}` | {s} |" for n, c, s in summary_rows)
+    write_summary("\n".join(table))
     if args.dry_run:
         print("dry run: nothing put on the Maven")
 
@@ -767,6 +982,7 @@ def main(argv=None):
     p.add_argument("--before", default="")
     p.add_argument("--sha", default="HEAD")
     p.add_argument("--tag", default="")
+    p.add_argument("--targets", default="")
     sub.add_parser("check")
     p = sub.add_parser("build")
     p.add_argument("dir")
@@ -784,6 +1000,12 @@ def main(argv=None):
     p = sub.add_parser("collect")
     p.add_argument("dir")
     p.add_argument("out")
+    p = sub.add_parser("github-release")
+    p.add_argument("jars")
+    p.add_argument("--version", required=True)
+    p.add_argument("--notes", required=True)
+    p.add_argument("--tag", default="")
+    p.add_argument("--clobber", action="store_true")
     p = sub.add_parser("maven-preflight")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("maven")
@@ -793,9 +1015,12 @@ def main(argv=None):
     p.add_argument("--api", action="store_true", help="upload the API jars under maven_api.artifact")
     p = sub.add_parser("preflight")
     p.add_argument("--version", required=True)
+    p.add_argument("--targets", default="")
     p = sub.add_parser("verify")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
+    p.add_argument("--targets", default="")
+    p.add_argument("--prune", action="store_true")
     p = sub.add_parser("jar-from")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
@@ -807,7 +1032,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
+    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "github-release": github_release, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

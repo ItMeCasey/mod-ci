@@ -225,7 +225,7 @@ class Repo(unittest.TestCase):
         dist = self.root / "verify"
         dist.mkdir()
         (dist / "demo-neoforge-mc26.3-2099.1.1.jar").write_bytes(b"jar")
-        args = argparse.Namespace(jars=str(dist), version="2099.1.1")
+        args = argparse.Namespace(jars=str(dist), version="2099.1.1", targets="", prune=False)
         with self.assertRaises(SystemExit):
             modci.verify(self.root, args)
         (dist / "demo-fabric-mc26.3-2099.1.1.jar").write_bytes(b"jar")
@@ -301,8 +301,9 @@ class Repo(unittest.TestCase):
     def test_workflow_applies_jar_from_before_anything_is_published(self):
         text = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
         swap = text.index("modci.py jar-from dist")
-        for later in ["gh release create", "modci.py maven dist", "modci.py publish dist"]:
+        for later in ["modci.py github-release dist", "modci.py maven dist", "modci.py publish dist"]:
             self.assertLess(swap, text.index(later), later)
+        self.assertIn("fail-fast: false", text)
 
     def test_workflow_runs_maven_preflight_and_fails_on_missing_secrets(self):
         text = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -406,6 +407,182 @@ class AlsoLoaders(unittest.TestCase):
         _, meta = planned[0]
         self.assertEqual(meta["gameVersions"], [0, 2, 3, 4, 5, 1])
         self.assertEqual(meta["displayName"], "Demo 2026.12.2 (NeoForge 26.1.2, NeoForge 26.2)")
+
+
+class SingleTargetsAndFilters(unittest.TestCase):
+    def make_single_repo(self, root):
+        (root / ".github").mkdir()
+        cfg = {"id": "singlemod", "name": "Single Mod", "single": {"java": [21, 25], "tasks": [":core:test", "buildReleaseJars"]}}
+        (root / ".github/mod.json").write_text(json.dumps(cfg))
+        (root / "gradle.properties").write_text("mod_version=2026.12.5\n")
+        (root / "gradlew").write_text("#!/bin/sh\n")
+        (root / "versions/build").mkdir(parents=True)
+        for sub, shared in [
+            ("fabric-26_3", ["common", "fabric", "v26_3"]),
+            ("forge-1_21_1", ["common", "forge", "v1_21_1"]),
+        ]:
+            d = root / "versions" / sub
+            d.mkdir(parents=True)
+            lines = "\n".join(f'rootProject.file("shared/{s}/src/main/java")' for s in shared)
+            (d / "build.gradle.kts").write_text(lines + "\n")
+        return cfg
+
+    def test_single_discovers_per_target_modules_and_ignores_build_dir(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = self.make_single_repo(root)
+            mods = modci.modules(root, cfg)
+            self.assertEqual([m["name"] for m in mods], ["fabric-26.3", "forge-1.21.1"])
+            self.assertEqual([m["dir"] for m in mods], ["versions/fabric-26_3", "versions/forge-1_21_1"])
+            self.assertEqual([m["java"] for m in mods], [25, 21])
+            self.assertEqual(modci.module_info(cfg, "versions/fabric-26_3"), ("fabric", "26.3"))
+            self.assertEqual(modci.module_info(cfg, "versions/forge-1_21_1"), ("forge", "1.21.1"))
+            self.assertEqual(
+                modci.release_jar_names(root, cfg, "2026.12.5"),
+                ["singlemod-fabric-mc26.3-2026.12.5.jar", "singlemod-forge-mc1.21.1-2026.12.5.jar"],
+            )
+            self.assertEqual(
+                modci.release_jar_names(root, cfg, "2026.12.5", targets="forge-1.21.1"),
+                ["singlemod-forge-mc1.21.1-2026.12.5.jar"],
+            )
+
+    def test_single_shared_sources_map_and_modules_for(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = self.make_single_repo(root)
+            mods = modci.modules(root, cfg)
+            smap = modci.shared_sources_map(root, mods)
+            self.assertEqual(modci.modules_for("versions/fabric-26_3/build.gradle.kts", mods, shared_map=smap), {"versions/fabric-26_3"})
+            self.assertEqual(modci.modules_for("versions/neoforge-26_4/build.gradle.kts", mods, shared_map=smap), set())
+            self.assertEqual(modci.modules_for("shared/fabric/src/main/java/A.java", mods, shared_map=smap), {"versions/fabric-26_3"})
+            self.assertEqual(modci.modules_for("shared/common/src/main/java/A.java", mods, shared_map=smap), {"versions/fabric-26_3", "versions/forge-1_21_1"})
+            self.assertEqual(modci.modules_for("core/src/main/java/Core.java", mods, shared_map=smap), {"versions/fabric-26_3", "versions/forge-1_21_1"})
+
+    def test_single_collect_picks_only_target_jar(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.make_single_repo(root)
+            rel = root / "build/release"
+            rel.mkdir(parents=True)
+            for name in ("SingleMod-fabric-26.3-2026.12.5.jar", "SingleMod-forge-1.21.1-2026.12.5.jar"):
+                with zipfile.ZipFile(rel / name, "w") as z:
+                    z.writestr("com/x/Mod.class", "ok")
+            dist = root / "dist"
+            modci.collect(root, argparse.Namespace(dir="versions/fabric-26_3", out=str(dist)))
+            self.assertEqual(sorted(p.name for p in dist.glob("*.jar")), ["singlemod-fabric-mc26.3-2026.12.5.jar"])
+
+    def test_single_build_invokes_target_property_and_task(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.make_single_repo(root)
+            seen = []
+            def fake_run(cmd, cwd=None, **kw):
+                seen.append((cmd, Path(cwd)))
+                return subprocess.CompletedProcess(cmd, 0)
+            real = modci.subprocess.run
+            modci.subprocess.run = fake_run
+            try:
+                modci.build(root, argparse.Namespace(dir="versions/fabric-26_3"))
+            finally:
+                modci.subprocess.run = real
+            self.assertEqual(seen, [(["bash", "./gradlew", "-Ptarget=fabric-26_3", ":core:test", "releaseJar_fabric-26_3", "--no-daemon"], root)])
+
+    def test_filter_modules_and_jar_from(self):
+        mods = [
+            {"dir": "forge-1.20.1", "name": "forge-1.20.1", "loader": "forge", "mc": "1.20.1", "java": 17},
+            {"dir": "neoforge-1.20.1", "name": "neoforge-1.20.1", "loader": "neoforge", "mc": "1.20.1", "java": 17},
+            {"dir": "forge-26.3", "name": "forge-26.3", "loader": "forge", "mc": "26.3", "java": 25},
+            {"dir": "fabric-26.3", "name": "fabric-26.3", "loader": "fabric", "mc": "26.3", "java": 25},
+        ]
+        self.assertEqual([m["name"] for m in modci.filter_modules(mods, "forge-26.3")], ["forge-26.3"])
+        self.assertEqual([m["name"] for m in modci.filter_modules(mods, "forge-26_3")], ["forge-26.3"])
+        self.assertEqual([m["name"] for m in modci.filter_modules(mods, "forge")], ["forge-1.20.1", "forge-26.3"])
+        self.assertEqual([m["name"] for m in modci.filter_modules(mods, "26.3")], ["forge-26.3", "fabric-26.3"])
+        self.assertEqual([m["name"] for m in modci.filter_modules(mods, "forge-26.3, fabric-26.3")], ["forge-26.3", "fabric-26.3"])
+        self.assertEqual(
+            [m["name"] for m in modci.filter_modules(mods, "neoforge-1.20.1", jar_from={"neoforge-1.20.1": "forge-1.20.1"})],
+            ["forge-1.20.1", "neoforge-1.20.1"],
+        )
+        with self.assertRaises(SystemExit):
+            modci.filter_modules(mods, "does-not-exist")
+
+    def test_verify_with_targets_and_prune(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".github").mkdir()
+            (root / ".github/mod.json").write_text(json.dumps({"id": "demo", "name": "Demo"}))
+            for m in ("forge-26.3", "fabric-26.3"):
+                (root / m).mkdir()
+                (root / m / "gradle.properties").write_text("mod_version=2026.12.5\n")
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "demo-forge-mc26.3-2026.12.5.jar").write_bytes(b"a")
+            (dist / "demo-fabric-mc26.3-2026.12.5.jar").write_bytes(b"b")
+            modci.verify(root, argparse.Namespace(jars=str(dist), version="2026.12.5", targets="forge-26.3", prune=True))
+            self.assertEqual(sorted(p.name for p in dist.glob("*.jar")), ["demo-forge-mc26.3-2026.12.5.jar"])
+
+    def test_github_release_create_upload_missing_clobber_and_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".github").mkdir()
+            (root / ".github/mod.json").write_text(json.dumps({"id": "demo", "name": "Demo"}))
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "demo-forge-mc26.3-2026.12.5.jar").write_bytes(b"forge")
+            (dist / "demo-fabric-mc26.3-2026.12.5.jar").write_bytes(b"fabric")
+            notes = root / "notes.md"
+            notes.write_text("notes\n")
+            summary = root / "summary.md"
+            old_summary = modci.os.environ.get("GITHUB_STEP_SUMMARY")
+            modci.os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+
+            def run_case(existing_assets, clobber, existing_tag="v2026.12.5"):
+                calls = []
+                def fake_gh(*args, text=None):
+                    calls.append(args)
+                    if args[:2] == ("release", "view"):
+                        tag = args[2]
+                        if existing_assets is None or tag != existing_tag:
+                            return subprocess.CompletedProcess([], 1, "", "release not found")
+                        return subprocess.CompletedProcess([], 0, json.dumps({"tagName": tag, "assets": [{"name": n} for n in existing_assets]}), "")
+                    return subprocess.CompletedProcess([], 0, "", "")
+                real = modci.gh
+                modci.gh = fake_gh
+                try:
+                    modci.github_release(root, argparse.Namespace(jars=str(dist), version="2026.12.5", notes=str(notes), tag="", clobber=clobber))
+                finally:
+                    modci.gh = real
+                return calls
+
+            try:
+                calls = run_case(None, False)
+                create = [c for c in calls if c[:2] == ("release", "create")]
+                self.assertEqual(len(create), 1)
+                self.assertEqual(create[0][2], "v2026.12.5")
+
+                calls = run_case(["demo-fabric-mc26.3-2026.12.5.jar"], False, existing_tag="2026.12.5")
+                uploads = [c for c in calls if c[:2] == ("release", "upload")]
+                self.assertEqual(len(uploads), 1)
+                self.assertEqual(uploads[0][2], "2026.12.5")
+                self.assertNotIn("--clobber", uploads[0])
+                self.assertEqual(len([x for x in uploads[0] if x.endswith(".jar")]), 1)
+                self.assertTrue(any("demo-forge-mc26.3-2026.12.5.jar" in x for x in uploads[0]))
+
+                calls = run_case(["demo-forge-mc26.3-2026.12.5.jar"], True, existing_tag="v2026.12.5")
+                uploads = [c for c in calls if c[:2] == ("release", "upload")]
+                self.assertEqual(len(uploads), 1)
+                self.assertIn("--clobber", uploads[0])
+                self.assertEqual(len([x for x in uploads[0] if x.endswith(".jar")]), 2)
+
+                text = summary.read_text(encoding="utf-8")
+                self.assertIn("created", text)
+                self.assertIn("already uploaded (kept)", text)
+                self.assertIn("replaced", text)
+            finally:
+                if old_summary is not None:
+                    modci.os.environ["GITHUB_STEP_SUMMARY"] = old_summary
+                else:
+                    modci.os.environ.pop("GITHUB_STEP_SUMMARY", None)
 
 
 if __name__ == "__main__":

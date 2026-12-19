@@ -24,6 +24,10 @@ on:
         description: Tag of an existing GitHub release whose jars are uploaded as they are, without building
         type: string
         default: ''
+      targets:
+        description: Optional comma-separated loaders or targets to build/release (e.g. forge-26.3 or forge)
+        type: string
+        default: ''
 
 jobs:
   plan:
@@ -49,13 +53,15 @@ jobs:
       - id: plan
         env:
           TAG: ${{ inputs.from_release || (github.ref_type == 'tag' && github.ref_name) || '' }}
-        run: python3 -I .mod-ci/scripts/modci.py plan release --tag "$TAG"
+          TARGETS: ${{ inputs.targets }}
+        run: python3 -I .mod-ci/scripts/modci.py plan release --tag "$TAG" --targets "$TARGETS"
       - name: CurseForge knows every build of this release
         if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           VERSION: ${{ steps.plan.outputs.version }}
-        run: python3 -I .mod-ci/scripts/modci.py preflight --version "$VERSION"
+          TARGETS: ${{ inputs.targets }}
+        run: python3 -I .mod-ci/scripts/modci.py preflight --version "$VERSION" --targets "$TARGETS"
       - name: Our Maven is ready
         if: (github.ref_type == 'tag' || inputs.publish || inputs.from_release != '') && !inputs.dry_run
         env:
@@ -76,7 +82,7 @@ jobs:
     needs: plan
     if: ${{ !inputs.dry_run && inputs.from_release == '' }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
     env:
@@ -159,9 +165,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FROM: ${{ inputs.from_release }}
           VERSION: ${{ needs.plan.outputs.version }}
+          TARGETS: ${{ inputs.targets }}
         run: |
           gh release download "$FROM" --pattern '*.jar' --dir dist
-          python3 -I .mod-ci/scripts/modci.py verify dist --version "$VERSION"
+          python3 -I .mod-ci/scripts/modci.py verify dist --version "$VERSION" --targets "$TARGETS" --prune
       - uses: actions/download-artifact@v5
         if: inputs.from_release == ''
         with:
@@ -183,17 +190,14 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -I .mod-ci/scripts/modci.py notes --version "$VERSION" --out "$RUNNER_TEMP/notes.md"
       - name: GitHub prerelease
-        if: github.ref_type == 'tag' && inputs.from_release == ''
+        id: gh_release
+        if: (github.ref_type == 'tag' || inputs.publish) && !inputs.dry_run && inputs.from_release == ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "The GitHub release already exists and is left as it is."
-            exit 0
-          fi
-          name=$(python3 -c 'import json; print(json.load(open(".github/mod.json"))["name"])')
-          gh release create "$GITHUB_REF_NAME" dist/*.jar --title "$name $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --prerelease
+          TAG: ${{ (github.ref_type == 'tag' && github.ref_name) || '' }}
+          CLOBBER: ${{ inputs.targets != '' && '--clobber' || '' }}
+        run: python3 -I .mod-ci/scripts/modci.py github-release dist --version "$VERSION" --notes "$RUNNER_TEMP/notes.md" --tag "$TAG" $CLOBBER
       - name: Our Maven
         if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
         env:
@@ -225,7 +229,7 @@ jobs:
         if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.from_release || (github.ref_type == 'tag' && github.ref_name) || format('v{0}', needs.plan.outputs.version) }}
+          TAG: ${{ inputs.from_release || steps.gh_release.outputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('v{0}', needs.plan.outputs.version) }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           VERSION: ${{ needs.plan.outputs.version }}
           TYPE: ${{ inputs.release_type || 'beta' }}
