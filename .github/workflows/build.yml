@@ -43,6 +43,8 @@ jobs:
           if [ -f scripts/check_core_usage.py ]; then python3 scripts/check_core_usage.py; fi
       - name: CurseForge description lint
         run: python3 -I .mod-ci/scripts/description_lint.py curseforge/DESCRIPTION.md --mode "${{ inputs.description_lint }}"
+      - name: Maven dependency lint
+        run: python3 -I .mod-ci/scripts/maven_lint.py
 
   build:
     name: ${{ matrix.name }}

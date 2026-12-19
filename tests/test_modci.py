@@ -304,6 +304,80 @@ class Repo(unittest.TestCase):
         for later in ["gh release create", "modci.py maven dist", "modci.py publish dist"]:
             self.assertLess(swap, text.index(later), later)
 
+    def test_workflow_runs_maven_preflight_and_fails_on_missing_secrets(self):
+        text = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("modci.py maven-preflight", text)
+        self.assertNotIn("::warning::The MAVEN_SSH_* secrets are not set", text)
+        self.assertIn("::error::The MAVEN_SSH_* secrets are not set", text)
+
+    def test_collect_api_jar_supports_both_naming_styles(self):
+        path = self.root / ".github/mod.json"
+        cfg = json.loads(path.read_text())
+        cfg["maven_api"] = {"artifact": "demo-api", "package": "com/x/api/"}
+        path.write_text(json.dumps(cfg))
+        for api_name in ("demo-2026.12.2-api.jar", "demo-api-neoforge-mc26.3-2026.12.2.jar"):
+            dist = self.root / f"dist-{api_name}"
+            if dist.exists():
+                for f in dist.iterdir():
+                    f.unlink()
+            api_dir = self.root / f"dist-{api_name}-api"
+            if api_dir.exists():
+                for f in api_dir.iterdir():
+                    f.unlink()
+            libs = self.root / "neoforge-26.3/build/libs"
+            if libs.exists():
+                for f in libs.iterdir():
+                    f.unlink()
+            else:
+                libs.mkdir(parents=True)
+            with zipfile.ZipFile(libs / "demo-2026.12.2.jar", "w") as z:
+                z.writestr("com/x/Mod.class", "x")
+            with zipfile.ZipFile(libs / "demo-2026.12.2-sources.jar", "w") as z:
+                z.writestr("a", "x")
+            with zipfile.ZipFile(libs / api_name, "w") as z:
+                z.writestr("com/x/api/Api.class", "x")
+            with zipfile.ZipFile(libs / "demo-api-neoforge-mc26.3-2026.12.2-sources.jar", "w") as z:
+                z.writestr("a", "x")
+            modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(dist)))
+            self.assertTrue((api_dir / "demo-neoforge-mc26.3-2026.12.2.jar").is_file(), api_name)
+
+    def test_maven_preflight_checks_artifacts_and_env(self):
+        path = self.root / ".github/mod.json"
+        cfg = json.loads(path.read_text())
+        cfg["maven"] = False
+        path.write_text(json.dumps(cfg))
+        modci.maven_preflight(self.root, argparse.Namespace(dry_run=False))
+
+        cfg.pop("maven")
+        cfg["maven_api"] = {"artifact": "demo-api", "package": "com/x/api/"}
+        path.write_text(json.dumps(cfg))
+        old_env = {k: modci.os.environ.pop(k, None) for k in ("MAVEN_SSH_TARGET", "MAVEN_SSH_KEY_FILE")}
+        try:
+            with self.assertRaises(SystemExit):
+                modci.maven_preflight(self.root, argparse.Namespace(dry_run=False))
+            modci.os.environ["MAVEN_SSH_TARGET"] = "mavenci@example"
+            modci.os.environ["MAVEN_SSH_KEY_FILE"] = "key"
+            calls = []
+            def ok_ssh(command, data=None):
+                calls.append(command)
+                return subprocess.CompletedProcess([], 0, b"no", b"")
+            real, modci.ssh = modci.ssh, ok_ssh
+            try:
+                modci.maven_preflight(self.root, argparse.Namespace(dry_run=False))
+                self.assertEqual(calls, ["exists demo 0.0-neoforge-2000.1.1", "exists demo-api 0.0-neoforge-2000.1.1"])
+                modci.ssh = lambda command, data=None: subprocess.CompletedProcess([], 2, b"", b"bad artifact")
+                with self.assertRaises(SystemExit) as ctx:
+                    modci.maven_preflight(self.root, argparse.Namespace(dry_run=False))
+                self.assertIn("imc-maven-allow", str(ctx.exception))
+            finally:
+                modci.ssh = real
+        finally:
+            for k, v in old_env.items():
+                if v is not None:
+                    modci.os.environ[k] = v
+                else:
+                    modci.os.environ.pop(k, None)
+
     def test_upload_plan_refuses_foreign_jar(self):
         with self.assertRaises(SystemExit):
             modci.upload_plan(modci.config(self.root), [Path("other.jar")], "2026.12.2", [])

@@ -43,6 +43,9 @@ jobs:
       - name: The mod's own checks
         if: inputs.from_release == ''
         run: python3 -I .mod-ci/scripts/modci.py check
+      - name: Maven dependency lint
+        if: inputs.from_release == ''
+        run: python3 -I .mod-ci/scripts/maven_lint.py
       - id: plan
         env:
           TAG: ${{ inputs.from_release || (github.ref_type == 'tag' && github.ref_name) || '' }}
@@ -53,6 +56,20 @@ jobs:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           VERSION: ${{ steps.plan.outputs.version }}
         run: python3 -I .mod-ci/scripts/modci.py preflight --version "$VERSION"
+      - name: Our Maven is ready
+        if: (github.ref_type == 'tag' || inputs.publish || inputs.from_release != '') && !inputs.dry_run
+        env:
+          MAVEN_SSH_KEY: ${{ secrets.MAVEN_SSH_KEY }}
+          MAVEN_SSH_TARGET: ${{ secrets.MAVEN_SSH_TARGET }}
+          MAVEN_SSH_KNOWN_HOSTS: ${{ secrets.MAVEN_SSH_KNOWN_HOSTS }}
+        run: |
+          if [ -n "$MAVEN_SSH_KEY" ] && [ -n "$MAVEN_SSH_TARGET" ] && [ -n "$MAVEN_SSH_KNOWN_HOSTS" ]; then
+            install -d -m 700 ~/.ssh
+            printf '%s\n' "$MAVEN_SSH_KEY" > ~/.ssh/maven_key && chmod 600 ~/.ssh/maven_key
+            printf '%s\n' "$MAVEN_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            export MAVEN_SSH_KEY_FILE=~/.ssh/maven_key
+          fi
+          python3 -I .mod-ci/scripts/modci.py maven-preflight
 
   build:
     name: ${{ matrix.name }}
@@ -188,8 +205,12 @@ jobs:
         run: |
           if [ -z "$DRY" ]; then
             if [ -z "$MAVEN_SSH_KEY" ] || [ -z "$MAVEN_SSH_TARGET" ] || [ -z "$MAVEN_SSH_KNOWN_HOSTS" ]; then
-              echo "::warning::The MAVEN_SSH_* secrets are not set, so these jars are not on our Maven."
-              exit 0
+              if python3 -c 'import json, sys; sys.exit(0 if json.load(open(".github/mod.json")).get("maven") is False else 1)'; then
+                echo "Maven upload is switched off in mod.json"
+                exit 0
+              fi
+              echo '::error::The MAVEN_SSH_* secrets are not set. Add them on the repository (or set "maven": false in .github/mod.json).'
+              exit 1
             fi
             install -d -m 700 ~/.ssh
             printf '%s\n' "$MAVEN_SSH_KEY" > ~/.ssh/maven_key && chmod 600 ~/.ssh/maven_key

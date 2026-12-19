@@ -417,7 +417,10 @@ def collect(root, args):
     check_contents(cfg, target)
     print(target)
     if "maven_api" in cfg:
-        api = [p for p in libs.glob("*-api.jar") if version in p.name]
+        non_api = re.compile(r"-(sources|dev|javadoc|slim|dev-shadow)\.jar$")
+        api = [p for p in libs.glob("*.jar")
+               if (p.name.endswith("-api.jar") or "-api-" in p.name)
+               and not non_api.search(p.name) and version in p.name]
         if len(api) != 1:
             sys.exit(f"expected one API jar at version {version} in {libs}, found {[p.name for p in api]}")
         api_out = out.parent / (out.name + "-api")
@@ -688,6 +691,33 @@ def ssh(command, data=None):
     return subprocess.run(cmd + [os.environ["MAVEN_SSH_TARGET"], command], input=data, capture_output=True, timeout=600)
 
 
+def maven_artifacts(cfg):
+    if cfg.get("maven") is False:
+        return []
+    arts = [cfg.get("maven", {}).get("artifact", cfg["id"])]
+    if "maven_api" in cfg:
+        arts.append(cfg["maven_api"]["artifact"])
+    return arts
+
+
+def maven_preflight(root, args):
+    cfg = config(root)
+    arts = maven_artifacts(cfg)
+    if not arts:
+        print("Maven upload is switched off in mod.json")
+        return
+    if not args.dry_run and (not os.environ.get("MAVEN_SSH_TARGET") or not os.environ.get("MAVEN_SSH_KEY_FILE")):
+        sys.exit('MAVEN_SSH_* secrets are not set; set them on the repository or set "maven": false in .github/mod.json')
+    if args.dry_run:
+        print("dry run: would check Maven allowlist for " + ", ".join(arts))
+        return
+    for art in arts:
+        out = ssh(f"exists {art} 0.0-neoforge-2000.1.1")
+        if out.returncode != 0:
+            sys.exit(f"Maven preflight failed for {art} (run `ssh itmecasey-droplet imc-maven-allow {art}`): {out.stderr.decode(errors='replace')[:300]}")
+        print(f"Maven preflight ok: {art}")
+
+
 def maven(root, args):
     cfg = config(root)
     if cfg.get("maven") is False:
@@ -754,6 +784,8 @@ def main(argv=None):
     p = sub.add_parser("collect")
     p.add_argument("dir")
     p.add_argument("out")
+    p = sub.add_parser("maven-preflight")
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("maven")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
@@ -775,7 +807,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
+    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":
