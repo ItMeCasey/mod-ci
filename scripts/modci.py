@@ -38,7 +38,7 @@ from pathlib import Path
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
 MODULE_NAME = re.compile(r"^(fabric|forge|neoforge)-(\d+(?:\.\d+)+)$")
 VERSION_DIR = re.compile(r"^version-(\d+(?:\.\d+)*)$")
-NO_BUILD_TOP = {"art", "branding", "curseforge", "dist", "docs", "gallery", "licenses", "release", "wiki", ".claude", ".vscode", ".idea"}
+NO_BUILD_TOP = {"art", "branding", "curseforge", "dist", "docs", "gallery", "licenses", "release", "sound-review", "wiki", ".claude", ".vscode", ".idea"}
 NO_BUILD_GITHUB = ("workflows/", "ISSUE_TEMPLATE/", "scripts/", "mod.json")
 NO_BUILD_FILES = {".gitignore", ".gitattributes", "LICENSE", ".mod-flow.json"}
 MODULE_NOISE = {"build", "run", "runs", "run-data", ".gradle", "logs", "crash-reports"}

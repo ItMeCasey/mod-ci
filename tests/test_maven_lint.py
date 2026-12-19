@@ -42,15 +42,29 @@ class MavenLintTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(warnings, [])
 
-    def test_legacy_libs_warns_and_blocks_in_block_mode(self):
+    def test_legacy_libs_blocks_by_default_and_warns_in_warn_mode(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "build.gradle"
             p.write_text("compileOnly files('libs/bei-api-26.3-neoforge-2026.11.7.jar')\n", encoding="utf-8")
             errors, warnings = maven_lint.lint_root(d)
             self.assertEqual(errors, [])
             self.assertEqual(len(warnings), 1)
+            self.assertEqual(maven_lint.main([d]), 1)
             self.assertEqual(maven_lint.main([d, "--libs-mode", "warn"]), 0)
             self.assertEqual(maven_lint.main([d, "--libs-mode", "block"]), 1)
+
+    def test_filetree_devlibs_allowed_but_libs_and_flatdir_blocked(self):
+        errors, warnings = self.check_file("fileTree('devlibs').matching { include '*.jar' }\n")
+        self.assertEqual(errors, [])
+        self.assertEqual(warnings, [])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "build.gradle"
+            p.write_text("implementation fileTree('libs').matching { include 'arcdriller-*.jar' }\n", encoding="utf-8")
+            self.assertEqual(maven_lint.main([d]), 1)
+            self.assertEqual(maven_lint.main([d, "--libs-mode", "warn"]), 0)
+            p.write_text("flatDir { dirs 'libs' }\n", encoding="utf-8")
+            self.assertEqual(maven_lint.main([d]), 1)
+            self.assertEqual(maven_lint.main([d, "--libs-mode", "warn"]), 0)
 
     def test_commented_out_local_maven_ignored(self):
         errors, warnings = self.check_file("// removed ../../BarelyCore/local-maven workaround\n")

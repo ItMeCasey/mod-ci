@@ -9,9 +9,10 @@ Blocking errors (always exit 1):
   - localBarelyCore or user.home combined with worktrees/local-maven/BarelyCore
   - direct files()/fileTree() dependencies on barelycore jars
 
-Warnings (exit 0 in warn mode, exit 1 in block mode):
+Warnings / blocking libs checks (exit 0 in warn mode, exit 1 in block mode; block is the default):
   - local libs/ jar references for our own mods/APIs (bei, smwti, barely, arc, kitted, modjs)
-  - fileTree(...libs...) references
+  - fileTree(...libs...) references (excluding devlibs)
+  - flatDir { ... libs ... } repositories
 """
 import argparse
 import os
@@ -35,8 +36,10 @@ BLOCK_PATTERNS = [
 WARN_PATTERNS = [
     (re.compile(r"files\([^)]*libs/[^)]*(bei|smwti|barely|arc|kitted|modjs)[^)]*\.jar", re.IGNORECASE),
      "local libs/ jar for internal mod/API (use com.itmecasey coordinates from droplet Maven)"),
-    (re.compile(r"fileTree\([^)]*libs[^)]*\)", re.IGNORECASE),
+    (re.compile(r"fileTree\([^)]*(?<![a-zA-Z0-9_])libs[^)]*\)", re.IGNORECASE),
      "local fileTree(libs) dependency (use droplet Maven coordinates instead)"),
+    (re.compile(r"flatDir\s*\{[^}]*(?<![a-zA-Z0-9_])libs", re.IGNORECASE),
+     "local flatDir(libs) repository (use droplet Maven coordinates instead)"),
 ]
 
 
@@ -100,7 +103,7 @@ def lint_root(root):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("root", nargs="?", type=Path, default=Path("."))
-    parser.add_argument("--libs-mode", choices=["warn", "block"], default="warn")
+    parser.add_argument("--libs-mode", choices=["warn", "block"], default="block")
     args = parser.parse_args(argv)
     errors, warnings = lint_root(args.root)
     if not errors and not warnings:
