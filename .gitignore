@@ -1,2 +1,15 @@
 __pycache__/
 *.pyc
+
+# Python and agent scratch artifacts
+*.log
+.claude/
+worktrees/
+scratch/
+scratchpad/
+tmp/
+temp/
+*.tmp
+*.bak
+*_tmp.py
+*_scratch.py
