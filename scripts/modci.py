@@ -15,7 +15,7 @@ that hold a gradle.properties, so a new port is picked up without touching CI.
   modci.py jar-from JARS --version V                           replace the jars that mod.json's jar_from says come from another module
   modci.py preflight --version V [--targets T]                 resolve the CurseForge upload plan from the module names, before anything is built
   modci.py verify JARS --version V [--targets T] [--prune]     check that JARS holds exactly the jars this version releases
-  modci.py publish JARS --version V --changelog FILE [--release-type beta] [--dry-run] [--record TAG]
+  modci.py publish JARS --version V --changelog FILE [--release-type release] [--dry-run] [--record TAG]
 """
 import argparse
 import hashlib
@@ -1029,7 +1029,7 @@ def main(argv=None):
     p.add_argument("jars")
     p.add_argument("--version", required=True)
     p.add_argument("--changelog", required=True)
-    p.add_argument("--release-type", default="beta", choices=["alpha", "beta", "release"])
+    p.add_argument("--release-type", default="release", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "github-release": github_release, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
