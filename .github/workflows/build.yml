@@ -96,10 +96,11 @@ jobs:
           distribution: jdkfile
           jdk-file: ${{ steps.jdks.outputs.file_main }}
           java-version: ${{ steps.jdks.outputs.version_main }}
-      - name: Plugins and libraries come from our Maven first
+      - name: Plugins and libraries come from our Maven, never Maven Central
         run: |
           mkdir -p ~/.gradle/init.d
           cp .mod-ci/gradle/mirror.init.gradle ~/.gradle/init.d/
+          bash .mod-ci/scripts/block_central.sh
           # Some loaders launch or compile with another JDK than the one Gradle runs on; the runner has them all.
           echo "org.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_11_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64" >> ~/.gradle/gradle.properties
       - name: The mod's own preparation

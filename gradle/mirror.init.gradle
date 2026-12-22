@@ -1,58 +1,51 @@
-// CI only. Gradle asks our own Maven first for everything: plugins, mirrored mod files, our libraries and every library the builds
-// use (mirrored in full from Maven Central). Maven Central and Google's copy of it are not used at all in CI: a build that needs
-// something we have not mirrored fails, and the missing module gets mirrored (Mod-Playbook\maven\README.md). Without the login in
-// the environment (a fork or a pull request) the original servers are used.
+// CI only. Gradle asks our own Maven for everything: plugins, mirrored mod files, our libraries and every library the builds use.
+// With the login in the environment, Maven Central and Google's copy of it are never used: every Central entry that a build or a
+// plugin adds is pointed at our Maven the moment it is added (Loom resolves before afterEvaluate, so removing it later is too late),
+// and scripts/block_central.sh closes Central's addresses on the runner, which also stops other servers' redirects to it. A build
+// that needs something we have not mirrored fails and names it; mirror it (Mod-Playbook\maven\README.md).
+// Without the login (a fork or a pull request) Google's copy of Central is used.
 def imcUser = System.getenv('IMC_MAVEN_USER')
 def imcPass = System.getenv('IMC_MAVEN_PASSWORD')
 def ours = imcUser && imcPass
-def ourMaven = { repos ->
-    repos.maven {
-        name = 'ItMeCasey mirror'
-        url = 'https://itmecasey.com/maven'
-        credentials { username = imcUser; password = imcPass }
-    }
-}
-// Without the login, Google's copy of Maven Central is asked first: GitHub's runners get 429 from Central itself.
 def google = 'https://maven-central.storage-download.googleapis.com/maven2/'
-def isCentral = { repo -> repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && (repo.url.toString().contains('repo.maven.apache.org') || repo.url.toString().contains('repo1.maven.org')) }
-// Maven Central rate-limits GitHub's runners, so wherever a build or a plugin adds it, Google's copy is used instead.
-def useGoogle = { repos -> repos.configureEach { repo -> if (isCentral(repo)) repo.url = google } }
-beforeSettings { settings ->
-    useGoogle(settings.pluginManagement.repositories)
-    settings.pluginManagement.repositories {
-        if (ours) ourMaven(delegate) else maven { url = google }
-        gradlePluginPortal()
-    }
-}
-allprojects {
-    useGoogle(buildscript.repositories)
-    useGoogle(repositories)
-    buildscript.repositories {
-        if (ours) ourMaven(delegate) else maven { url = google }
-    }
-    repositories {
-        if (!ours) maven { url = google }
-        if (ours) {
-            maven {
-                name = 'ItMeCasey mirror'
-                url = 'https://itmecasey.com/maven'
-                credentials { username = imcUser; password = imcPass }
-                content {
-                    // Game files stay with the loaders' and Mojang's servers, which the build tools add themselves.
-                    excludeGroupByRegex 'net\\.(minecraft|minecraftforge|neoforged|fabricmc)(\\..*)?'
-                    excludeGroup 'cpw.mods'
-                    excludeGroup 'org.quiltmc'
-                    excludeGroup 'org.parchmentmc'
-                    excludeGroup 'com.mojang'
-                    excludeVersionByRegex('org.lwjgl', '.*', '.*mojang.*')
-                }
-            }
+def base = ours ? 'https://itmecasey.com/maven' : google
+def centralHosts = ['repo.maven.apache.org', 'repo1.maven.org', 'maven-central.storage-download.googleapis.com']
+def login = { repo -> if (ours) repo.credentials { username = imcUser; password = imcPass } }
+def noCentral = { repos ->
+    repos.configureEach { repo ->
+        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && repo.url?.host in centralHosts) {
+            repo.url = base
+            login(repo)
         }
     }
+}
+def addOurs = { repos, String title ->
+    repos.maven { repo ->
+        repo.name = title
+        repo.url = base
+        login(repo)
+    }
+}
+beforeSettings { settings ->
+    noCentral(settings.pluginManagement.repositories)
+    noCentral(settings.dependencyResolutionManagement.repositories)
+    addOurs(settings.pluginManagement.repositories, 'ItMeCasey mirror')
+    settings.pluginManagement.repositories.gradlePluginPortal()
+}
+allprojects { project ->
+    noCentral(project.buildscript.repositories)
+    noCentral(project.repositories)
+    addOurs(project.buildscript.repositories, 'ItMeCasey mirror')
+    def mirror = addOurs(project.repositories, 'ItMeCasey mirror')
     if (ours) {
-        afterEvaluate { project ->
-            project.repositories.removeAll { isCentral(it) }
-            project.buildscript.repositories.removeAll { isCentral(it) }
+        mirror.content {
+            // Game files stay with the loaders' and Mojang's servers, which the build tools add themselves.
+            excludeGroupByRegex 'net\\.(minecraft|minecraftforge|neoforged|fabricmc)(\\..*)?'
+            excludeGroup 'cpw.mods'
+            excludeGroup 'org.quiltmc'
+            excludeGroup 'org.parchmentmc'
+            excludeGroup 'com.mojang'
+            excludeVersionByRegex('org.lwjgl', '.*', '.*mojang.*')
         }
     }
 }

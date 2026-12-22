@@ -258,7 +258,7 @@ def build(root, args):
         command = ["bash", "./gradlew", *tasks, "--no-daemon"]
     (folder / "gradlew").chmod(0o755)
     if subprocess.run(command, cwd=folder).returncode != 0:
-        # Maven Central and the loaders' servers sometimes refuse GitHub's runners for a minute.
+        # The loaders' servers sometimes refuse GitHub's runners for a minute.
         print("build failed, trying once more in 60s", flush=True)
         time.sleep(60)
         if subprocess.run(command, cwd=folder).returncode != 0:
