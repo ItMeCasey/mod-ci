@@ -13,10 +13,13 @@ def centralHosts = ['repo.maven.apache.org', 'repo1.maven.org', 'maven-central.s
 def login = { repo -> if (ours) repo.credentials { username = imcUser; password = imcPass } }
 def noCentral = { repos ->
     repos.configureEach { repo ->
-        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && repo.url?.host in centralHosts) {
+        if (!(repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository)) return
+        if (repo.url?.host in centralHosts) {
             repo.url = base
             login(repo)
         }
+        // Loom's Mojang repository names Central as a second address for jars.
+        if (repo.artifactUrls.any { it.host in centralHosts }) repo.artifactUrls = repo.artifactUrls.findAll { !(it.host in centralHosts) }
     }
 }
 def addOurs = { repos, String title ->
