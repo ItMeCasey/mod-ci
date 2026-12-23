@@ -154,6 +154,12 @@ class Repo(unittest.TestCase):
         self.assertEqual([p["slug"] for p in plan[0][1]["relations"]["projects"]], ["barely-core", "fabric-api"])
         self.assertEqual([p["slug"] for p in plan[1][1]["relations"]["projects"]], ["barely-core"])
 
+    def test_upload_plan_lists_a_26_4_file_for_26_4_1(self):
+        names = ["26.4", "26.4.1", "Fabric", "Client", "Server", "Java 25"]
+        versions = [{"name": n, "id": i} for i, n in enumerate(names)]
+        plan = modci.upload_plan(modci.config(self.root), [Path("demo-fabric-mc26.4-2026.12.2.jar")], "2026.12.2", versions)
+        self.assertEqual(plan[0][1]["gameVersions"], [0, 1, 2, 3, 4, 5])
+
     def test_minecraft_versions_skip_other_products(self):
         versions = [{"name": "26.4", "id": 1, "gameVersionTypeID": 9}, {"name": "26.4", "id": 2, "gameVersionTypeID": 7},
                     {"name": "Fabric", "id": 3, "gameVersionTypeID": 5}]

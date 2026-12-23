@@ -62,6 +62,10 @@ def config(root):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+# Patch releases that run the jars of an earlier version: a file built for the key is listed for these too.
+ALSO_MINECRAFT = {"26.4": ["26.4.1"]}
+
+
 def default_java(mc):
     if mc.startswith("1."):
         parts = [int(x) for x in mc.split(".")]
@@ -613,7 +617,7 @@ def upload_plan(cfg, jars, version, game_versions):
         loader, mc = m.groups()
         java = f"Java {default_java(mc)}"
         extra = [LOADERS[x] for x in cf.get("also_loaders", {}).get(f"{loader}-{mc}", [])]
-        ids = [resolve(mc), resolve(LOADERS[loader]), *map(resolve, extra), resolve("Client"), resolve("Server")]
+        ids = [resolve(mc), *map(resolve, ALSO_MINECRAFT.get(mc, [])), resolve(LOADERS[loader]), *map(resolve, extra), resolve("Client"), resolve("Server")]
         ids += [v["id"] for v in game_versions if v["name"] == java][:1]
         slugs = list(dict.fromkeys(cf.get("requires", []) + cf.get("requires_by_loader", {}).get(loader, [])
                                    + cf.get("requires_by_build", {}).get(f"{loader}-{mc}", [])))

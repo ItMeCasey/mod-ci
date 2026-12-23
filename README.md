@@ -53,7 +53,7 @@ The build and release CI for ItMeCasey Studios Minecraft mods. Mods call these w
 - **Manual build or release run:** pass `targets` (comma-separated, e.g. `forge-26.3`, `forge`, or `26.3`) to build or release just a subset of loaders/versions; on a release with `targets`, the existing GitHub release asset(s) are replaced (`--clobber`) while leaving untouched jars alone (and `jar_from` source modules are automatically included). Tick `dry_run` to check the upload plan against CurseForge without building or uploading. Put a tag in
   `from_release` to upload the jars already on that GitHub release, without building them again (add `dry_run` to only look, or `targets` to upload only selected jars).
 - **A failed upload run can just be run again:** each file that reaches CurseForge is recorded in the GitHub release's notes (as an
-  HTML comment) and skipped next time. The CurseForge game version ids are resolved before the builds start.
+  HTML comment) and skipped next time. The CurseForge game version ids are resolved before the builds start. A 26.4 file is also listed for 26.4.1.
 
 ## JDKs
 
