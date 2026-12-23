@@ -50,6 +50,9 @@ jobs:
       - name: Maven dependency lint
         if: inputs.from_release == ''
         run: python3 -I .mod-ci/scripts/maven_lint.py
+      - name: Asset lint
+        if: inputs.from_release == ''
+        run: python3 -I .mod-ci/scripts/asset_lint.py
       - id: plan
         env:
           TAG: ${{ inputs.from_release || (github.ref_type == 'tag' && github.ref_name) || '' }}

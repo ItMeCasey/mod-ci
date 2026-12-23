@@ -51,6 +51,8 @@ jobs:
         run: python3 -I .mod-ci/scripts/description_lint.py curseforge/DESCRIPTION.md --mode "${{ inputs.description_lint }}"
       - name: Maven dependency lint
         run: python3 -I .mod-ci/scripts/maven_lint.py
+      - name: Asset lint
+        run: python3 -I .mod-ci/scripts/asset_lint.py
 
   build:
     name: ${{ matrix.name }}
