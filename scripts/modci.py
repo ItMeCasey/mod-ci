@@ -437,19 +437,25 @@ def selftest(root, args):
         sys.exit(f"self test for {args.dir} ended without printing '{wanted}'")
 
 
-def run_until(command, folder, env, wanted, timeout):
-    """Runs the command until it prints the pass line, a failing SELFTEST DONE, exits or times out."""
+def run_until(command, folder, env, wanted, timeout, drain=5):
+    """Runs the command until it prints the pass line, a failing SELFTEST DONE, exits or times out.
+    Nothing is printed after it returns: a thread that prints while Python shuts down aborts the whole job."""
     windows = os.name == "nt"
     proc = subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, errors="replace", start_new_session=not windows)
     finished = threading.Event()
     lines = []
     passed = []
+    printing = threading.Lock()
+    closed = False
 
     def pump():
         for line in proc.stdout:
-            print(line, end="", flush=True)
-            lines.append(line)
+            with printing:
+                if closed:
+                    return
+                print(line, end="", flush=True)
+                lines.append(line)
             if wanted in line:
                 passed.append(line)
                 finished.set()
@@ -457,7 +463,8 @@ def run_until(command, folder, env, wanted, timeout):
                 finished.set()
         finished.set()
 
-    threading.Thread(target=pump, daemon=True).start()
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
     timed_out = not finished.wait(timeout)
     if proc.poll() is None:
         if windows:
@@ -467,6 +474,9 @@ def run_until(command, folder, env, wanted, timeout):
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+    reader.join(drain)  # a process that outlived the kill can keep the pipe open, so do not wait for it forever
+    with printing:
+        closed = True
     return bool(passed), timed_out, "".join(lines)
 
 

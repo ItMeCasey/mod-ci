@@ -1,6 +1,6 @@
 # Project Status
 <!-- status-format: 1 -->
-Updated: 2026-12-16
+Updated: 2026-12-23
 Summary: Shared build, test and release CI for all ItMeCasey Studios Minecraft mods.
 Spend: none
 
@@ -10,6 +10,7 @@ Spend: none
 - [x] Private Maven upload on release tags (w:2)
 - [ ] First real tagged release through mod-ci, including the Maven upload (w:1)
 - [x] Pinned, cached JDKs with a weekly Temurin update check (w:2)
+- [x] Self test never prints while Python shuts down (exit code 134) (w:1)
 
 ## Migration
 - [x] 20 mods with <loader>-<minecraft> module folders (w:5)

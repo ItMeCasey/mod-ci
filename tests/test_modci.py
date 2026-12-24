@@ -390,6 +390,24 @@ class Repo(unittest.TestCase):
             modci.upload_plan(modci.config(self.root), [Path("other.jar")], "2026.12.2", [])
 
 
+class RunUntil(unittest.TestCase):
+    def test_nothing_is_printed_after_it_returns(self):
+        """A Gradle process that outlives the kill keeps printing. A print during Python's shutdown aborts the job (exit code 134)."""
+        spam = "import time\nprint('PASS', flush=True)\nend = time.time() + 6\nwhile time.time() < end: print('late', flush=True); time.sleep(0.01)"
+        start = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {spam!r}])"
+        seen, real = io.StringIO(), sys.stdout
+        sys.stdout = seen
+        try:
+            passed, timed_out, output = modci.run_until([sys.executable, "-c", start], ".", None, "PASS", 30, drain=0.5)
+            printed = len(seen.getvalue())
+            modci.time.sleep(0.5)
+            after = len(seen.getvalue())
+        finally:
+            sys.stdout = real
+        self.assertTrue(passed and not timed_out and "PASS" in output)
+        self.assertEqual(printed, after)
+
+
 class AlsoLoaders(unittest.TestCase):
     def test_one_file_tagged_for_a_second_loader(self):
         names = ["1.20.1", "Forge", "NeoForge", "Client", "Server", "Java 17"]
