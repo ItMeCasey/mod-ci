@@ -563,6 +563,14 @@ def collect(root, args):
         api_out = out.parent / (out.name + "-api")
         api_out.mkdir(exist_ok=True)
         shutil.copy(api[0], api_out / name)
+    if cfg.get("maven_sources") is True:
+        sources = [p for p in libs.glob("*-sources.jar") if version in p.name]
+        if len(sources) == 1:
+            sources_out = out.parent / (out.name + "-sources")
+            sources_out.mkdir(exist_ok=True)
+            shutil.copy(sources[0], sources_out / name)
+        elif len(sources) > 1:
+            sys.exit(f"expected at most one sources jar at version {version} in {libs}, found {[p.name for p in sources]}")
     shell(cfg.get("after_collect", []), root, {**module_env(cfg, args.dir), "JAR": target.as_posix(), "VERSION": version})
 
 
@@ -885,16 +893,20 @@ def publish(root, args):
     write_summary("\n".join(table))
 
 
-def maven_files(artifact, version, jar):
+def maven_files(artifact, version, jar, sources=None):
     name = f"{artifact}-{version}"
     pom = ('<?xml version="1.0" encoding="UTF-8"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
            '  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.itmecasey</groupId>\n'
            f'  <artifactId>{artifact}</artifactId>\n  <version>{version}</version>\n</project>\n').encode()
     files = {}
-    for ext, data in (("jar", jar), ("pom", pom)):
-        files[f"{name}.{ext}"] = data
-        files[f"{name}.{ext}.sha1"] = hashlib.sha1(data).hexdigest().encode()
-        files[f"{name}.{ext}.md5"] = hashlib.md5(data).hexdigest().encode()
+    entries = [("jar", jar), ("pom", pom)]
+    if sources is not None:
+        entries.append(("sources.jar", sources))
+    for ext, data in entries:
+        suffix = f"-{ext}" if ext == "sources.jar" else f".{ext}"
+        files[f"{name}{suffix}"] = data
+        files[f"{name}{suffix}.sha1"] = hashlib.sha1(data).hexdigest().encode()
+        files[f"{name}{suffix}.md5"] = hashlib.md5(data).hexdigest().encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for filename, data in files.items():
@@ -974,7 +986,12 @@ def maven(root, args):
             print("  already on the server, left as it is")
             summary_rows.append((jar.name, coord, "already on server (kept)"))
             continue
-        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes()))
+        sources_bytes = None
+        if not api and cfg.get("maven_sources") is True:
+            sources_path = Path(args.jars).parent / (Path(args.jars).name + "-sources") / jar.name
+            if sources_path.is_file():
+                sources_bytes = sources_path.read_bytes()
+        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes(), sources_bytes))
         if done.returncode != 0:
             sys.exit(f"  upload failed: {done.stderr.decode(errors='replace')[:300]}")
         print("  uploaded")
