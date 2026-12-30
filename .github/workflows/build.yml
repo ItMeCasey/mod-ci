@@ -77,6 +77,16 @@ jobs:
         with:
           path: ~/imc-jdks
           key: jdks-${{ hashFiles('.mod-ci/gradle/jdks.json', '.github/mod.json') }}-${{ matrix.loader }}-${{ matrix.java }}
+      - if: matrix.loader == 'forge'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/minecraftforge/forgegradle/mavenizer/caches
+            ~/.gradle/caches/minecraftforge/forgegradle/tools
+          key: forge-mavenizer-${{ matrix.name }}-${{ hashFiles(format('{0}/build.gradle', matrix.dir)) }}
+          restore-keys: |
+            forge-mavenizer-${{ matrix.name }}-
+            forge-mavenizer-
       - name: Pinned JDKs
         id: jdks
         run: python3 -I .mod-ci/scripts/modci.py jdks "${{ matrix.dir }}" ~/imc-jdks
@@ -113,6 +123,9 @@ jobs:
         run: python3 -I .mod-ci/scripts/modci.py collect "${{ matrix.dir }}" dist
       - name: Headless self test
         run: python3 -I .mod-ci/scripts/modci.py selftest "${{ matrix.dir }}"
+      - if: always() && matrix.loader == 'forge'
+        name: Clean unauthenticated droplet entries from Mavenizer cache
+        run: rm -rf ~/.gradle/caches/minecraftforge/forgegradle/mavenizer/caches/maven/ItMeCasey*
       - uses: actions/upload-artifact@v5
         with:
           name: jar-${{ matrix.name }}
