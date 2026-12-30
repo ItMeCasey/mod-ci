@@ -348,6 +348,68 @@ class Repo(unittest.TestCase):
             modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(dist)))
             self.assertTrue((api_dir / "demo-neoforge-mc26.3-2026.12.2.jar").is_file(), api_name)
 
+    def test_collect_and_maven_publish_javadoc_and_api_companions(self):
+        path = self.root / ".github/mod.json"
+        cfg = json.loads(path.read_text())
+        cfg["maven_sources"] = True
+        cfg["maven_api"] = {"artifact": "demo-api", "package": "com/x/api/"}
+        path.write_text(json.dumps(cfg))
+
+        libs = self.root / "neoforge-26.3/build/libs"
+        if libs.exists():
+            for f in libs.iterdir():
+                f.unlink()
+        else:
+            libs.mkdir(parents=True)
+
+        with zipfile.ZipFile(libs / "demo-2026.12.2.jar", "w") as z:
+            z.writestr("com/x/Mod.class", "mod")
+        with zipfile.ZipFile(libs / "demo-2026.12.2-sources.jar", "w") as z:
+            z.writestr("com/x/Mod.java", "class Mod {}")
+        with zipfile.ZipFile(libs / "demo-2026.12.2-javadoc.jar", "w") as z:
+            z.writestr("index.html", "<html>mod javadoc</html>")
+        with zipfile.ZipFile(libs / "demo-2026.12.2-api.jar", "w") as z:
+            z.writestr("com/x/api/Api.class", "api")
+        with zipfile.ZipFile(libs / "demo-2026.12.2-api-sources.jar", "w") as z:
+            z.writestr("com/x/api/Api.java", "public interface Api {}")
+        with zipfile.ZipFile(libs / "demo-2026.12.2-api-javadoc.jar", "w") as z:
+            z.writestr("com/x/api/Api.html", "<html>api javadoc</html>")
+
+        dist = self.root / "dist-jd"
+        modci.collect(self.root, argparse.Namespace(dir="neoforge-26.3", out=str(dist)))
+        jar_name = "demo-neoforge-mc26.3-2026.12.2.jar"
+        for suffix in ("", "-sources", "-javadoc", "-api", "-api-sources", "-api-javadoc"):
+            self.assertTrue((self.root / f"dist-jd{suffix}" / jar_name).is_file(), suffix)
+
+        uploaded = {}
+        def fake_ssh(command, data=None):
+            if command.startswith("put "):
+                art = command.split()[1]
+                with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                    uploaded[art] = sorted(m.name for m in tar)
+            return subprocess.CompletedProcess([], 0, b"no", b"")
+
+        real_ssh, modci.ssh = modci.ssh, fake_ssh
+        try:
+            modci.maven(self.root, argparse.Namespace(jars=str(dist), version="2026.12.2", dry_run=False, api=False))
+            modci.maven(self.root, argparse.Namespace(jars=str(self.root / "dist-jd-api"), version="2026.12.2", dry_run=False, api=True))
+        finally:
+            modci.ssh = real_ssh
+
+        self.assertIn("demo-26.3-neoforge-2026.12.2-javadoc.jar", uploaded["demo"])
+        self.assertIn("demo-26.3-neoforge-2026.12.2-sources.jar", uploaded["demo"])
+        self.assertIn("demo-api-26.3-neoforge-2026.12.2-javadoc.jar", uploaded["demo-api"])
+        self.assertIn("demo-api-26.3-neoforge-2026.12.2-sources.jar", uploaded["demo-api"])
+
+        with zipfile.ZipFile(self.root / "dist-jd-api-sources" / jar_name, "w") as z:
+            z.writestr("com/x/internal/Secret.java", "class Secret {}")
+        modci.ssh = fake_ssh
+        try:
+            with self.assertRaises(SystemExit):
+                modci.maven(self.root, argparse.Namespace(jars=str(self.root / "dist-jd-api"), version="2026.12.2", dry_run=False, api=True))
+        finally:
+            modci.ssh = real_ssh
+
     def test_maven_preflight_checks_artifacts_and_env(self):
         path = self.root / ".github/mod.json"
         cfg = json.loads(path.read_text())
@@ -509,7 +571,7 @@ class SingleTargetsAndFilters(unittest.TestCase):
                 modci.build(root, argparse.Namespace(dir="versions/fabric-26_3"))
             finally:
                 modci.subprocess.run = real
-            self.assertEqual(seen, [(["bash", "./gradlew", "-Ptarget=fabric-26_3", ":core:test", "releaseJar_fabric-26_3", "--no-daemon"], root)])
+            self.assertEqual(seen, [([modci.shutil.which("bash") or "bash", "./gradlew", "-Ptarget=fabric-26_3", ":core:test", "releaseJar_fabric-26_3", "--no-daemon"], root)])
 
     def test_filter_modules_and_jar_from(self):
         mods = [

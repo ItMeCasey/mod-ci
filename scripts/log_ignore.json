@@ -1,0 +1,212 @@
+[
+  {
+    "match": "^Unable to play unknown or empty soundEvent: minecraft:music\\.menu$",
+    "reason": "Minecraft asks for the menu music before its sound engine has started, on a busy PC"
+  },
+  {
+    "match": "^WARNING : (glfwInit|SDL_Init) took",
+    "reason": "Forge timing its own loading window on a busy PC"
+  },
+  {
+    "match": "^Ambiguity between arguments \\[",
+    "reason": "Minecraft logs this on its own when it checks its command tree"
+  },
+  {
+    "match": "^Unable to locate English counter names in registry Perflib|^Failed to get system info for|^Failed to read registry string array SOFTWARE.Microsoft|^Failed retrieving info for group (hardware|software)",
+    "reason": "Windows performance counters on the test PC, read by the game's system report"
+  },
+  {
+    "match": "^Configuration conflict: there is more than one oshi\\.",
+    "reason": "the system report library is on the dev classpath twice"
+  },
+  {
+    "match": "^Incorrect key .+ was corrected from null to |^Configuration file .+ is not correct\\. Correcting$",
+    "reason": "Forge fills a new config file with its defaults; the line names the mod the file is for",
+    "even_ours": true
+  },
+  {
+    "match": "^\\*\\*\\*\\* SERVER IS RUNNING IN OFFLINE|^The server will make no attempt to authenticate|^While this makes the game possible to play without internet|^To change this, set \\\"online-mode\\\"",
+    "reason": "the test server is offline on purpose"
+  },
+  {
+    "match": "^Failed to fetch Realms|^Couldn't connect to realms|^Could not authorize you against Realms|^Failed to fetch user properties|^Failed to verify authentication|^Failed to retrieve profile key pair|^Signaling authentication rejected|^Ignoring chat session from \\S+ due to missing Services public key|^Failed to request yggdrasil public key",
+    "reason": "the dev account has no Mojang login"
+  },
+  {
+    "match": "^Missing sound for event: minecraft:|^Unable to play empty soundEvent: minecraft:",
+    "reason": "Minecraft logs this on its own about its own sounds"
+  },
+  {
+    "match": "^Shader (rendertype_|minecraft:)\\S* could not find (sampler|uniform)|^(minecraft|neoforge):pipeline/\\S+ shader program does not use sampler|^Requested post effect does not exist: minecraft:",
+    "reason": "Minecraft logs this on its own (or NeoForge) about its own shaders"
+  },
+  {
+    "match": "^Assets URL 'union:/.* uses unexpected schema",
+    "reason": "the dev run reads vanilla assets from the loader's jar"
+  },
+  {
+    "match": "^Mod file .*(javafmllanguage|lowcodelanguage|mclanguage|fmlcore|fancymodloader|language-(java|lowcode|minecraft)).* is missing mods\\.toml",
+    "reason": "the loader's own libraries are not mods"
+  },
+  {
+    "match": "^No key layers in MapLike\\[\\{\\}\\]",
+    "reason": "the flat test world is made without its layer settings"
+  },
+  {
+    "match": "^Missing translation key for rename: ",
+    "reason": "Minecraft logs this on its own about its own language file"
+  },
+  {
+    "match": "^Unable to parse the boolean system property 'java\\.net\\.preferIPv6Addresses'",
+    "reason": "a Java setting of the dev run"
+  },
+  {
+    "match": "^Failed to load properties from file: server\\.properties",
+    "reason": "the first start has no server.properties yet"
+  },
+  {
+    "match": "^Can't keep up! Is the server overloaded\\?",
+    "reason": "test machines pause while the world is made"
+  },
+  {
+    "match": "^Error starting SoundSystem|^Create context \\(\\d+\\): Invalid device|^Failed to (reset|open) (OpenAL )?device|^Failed to open OpenAL device",
+    "reason": "hidden and CI runs have no sound card"
+  },
+  {
+    "match": "Deprecated Gradle features were used in this build|--warning-mode all",
+    "reason": "Gradle's own notice, not the game's",
+    "even_ours": true
+  },
+  {
+    "match": "terminally deprecated method in|sun\\.misc\\.Unsafe|java\\.lang\\.System::load|restricted method in java\\.lang|--enable-native-access",
+    "reason": "libraries of the game and the loader on a newer Java"
+  },
+  {
+    "match": "^Reference map '\\S+' for \\S+ could not be read\\. If this is a development environment you can ignore",
+    "reason": "only in the dev run, which has no renamed names; the jar check covers the real one",
+    "even_ours": true
+  },
+  {
+    "match": "^Detected unexpected shutdown during last game startup",
+    "reason": "the previous test run was stopped from outside"
+  },
+  {
+    "match": "^Note: .*(uses or overrides a deprecated API|use or override a deprecated API|Recompile with -Xlint)",
+    "reason": "the compiler's summary; the lint gate lists each call",
+    "even_ours": true
+  },
+  {
+    "match": "StatusConsoleListener The use of package scanning to locate plugins is deprecated",
+    "reason": "Forge's own Log4j setup"
+  },
+  {
+    "match": "^Missing (metadata in|data) pack mod:",
+    "reason": "release jars get their pack.mcmeta when they are packed, so a development run has none; mod_lint checks the jar for it",
+    "even_ours": true
+  },
+  {
+    "match": "^Registry forge:display_contexts: The object \\w+ has been registered twice for the same name minecraft:",
+    "reason": "Forge 1.19.4 registers Minecraft's own display contexts again when a client joins a server"
+  },
+  {
+    "match": "^ERROR DISPLAY\\s*$",
+    "reason": "Forge's loading window waits one second for the game to take it over, too short on a busy PC; a client without a window never reaches the world, which the client gate sees"
+  },
+  {
+    "match": "^Error loading class: \\S+ \\(java\\.lang\\.ClassNotFoundException: ",
+    "reason": "a mixin of a mod in the test for a mod that is not there; a mixin config of ours would be named"
+  },
+  {
+    "match": "^Unused frames in sprite (?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's animation"
+  },
+  {
+    "match": "^Texture (?!minecraft:)[a-z0-9_.-]+:\\S+ with size \\d+x\\d+ limits mip level",
+    "reason": "another mod's texture"
+  },
+  {
+    "match": "^Exception loading blockstate definition: '(?!minecraft:)[a-z0-9_.-]+:\\S+ missing model for variant: '(?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's block"
+  },
+  {
+    "match": "^Unable to load model: '(?!minecraft:)[a-z0-9_.-]+:\\S+ referenced from: (?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's model"
+  },
+  {
+    "match": "^Missing textures in model (?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's model"
+  },
+  {
+    "match": "^Shader (?!minecraft:)[a-z0-9_.-]+:\\S+ could not find (sampler|uniform) named",
+    "reason": "another mod's shader"
+  },
+  {
+    "match": "^Unknown recipe category: (?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's recipe type, which the recipe book does not know"
+  },
+  {
+    "match": "^\\d+ duplicate items were found in '(?!Heirloom|Barely|Arc |Thorough|Skyblock Resources)[^']+' creative tab's: ",
+    "reason": "JEI about another mod's creative tab"
+  },
+  {
+    "match": "^Item Group has no display items and no search tab display items\\. .*\\. (Modonomicon|(K\\.)?KubeJS)$",
+    "reason": "JEI about another mod's empty creative tab"
+  },
+  {
+    "match": "^Failed to process update information$",
+    "with": "HttpConnectTimeoutException|HttpTimeoutException|ConnectException|UnknownHostException|UnresolvedAddressException",
+    "reason": "Forge could not reach an update site; a broken update file is still reported"
+  },
+  {
+    "match": "^Condition \\S+ for property \\w+ on Block\\{(?!minecraft:)[a-z0-9_.-]+:\\S+\\} is always true",
+    "reason": "another mod's blockstate"
+  },
+  {
+    "match": "^Unresolved texture references in (?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's model"
+  },
+  {
+    "match": "^Missing texture references in model (?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "another mod's model"
+  },
+  {
+    "match": "^Recipe ResourceKey\\[minecraft:recipe / (?!minecraft:)[a-z0-9_.-]+:\\S+\\] (has null recipe book category, using fallback|not found\\.$)",
+    "reason": "another mod's recipe type"
+  },
+  {
+    "match": "^\\[EMI\\] Untranslated tag #(?!minecraft:)[a-z0-9_.-]+:",
+    "reason": "EMI about another mod's tag; one that the mod itself adds to is still reported"
+  },
+  {
+    "match": "^\\[EMI\\] Recipe (?!minecraft:)[a-z0-9_.-]+:\\S+ not present in recipe manager\\.",
+    "reason": "EMI about its own or another mod's recipe page"
+  },
+  {
+    "match": "^\\[EMI\\] \\d+ recipes loaded with the same id: ",
+    "reason": "EMI and JEI together in the test list the same recipe twice"
+  },
+  {
+    "match": "^@Mixin target \\S+ was not found \\S+:",
+    "reason": "a mixin of a mod in the test for a mod that is not there; a mixin config of ours would be named"
+  },
+  {
+    "match": "^Unable to find class \\S+\\. Integration with \\S+ disabled\\.$",
+    "reason": "another mod's optional integration"
+  },
+  {
+    "match": "^Mod [a-z0-9_.-]+ uses the deprecated `logoFile` property; change to ",
+    "reason": "another mod's icon setting; one of ours would be named"
+  },
+  {
+    "match": "^Mods loaded with \\d+ warning\\(s\\)$",
+    "reason": "NeoForge's count; each warning follows on its own line"
+  },
+  {
+    "match": "^Mod '[^']+' took [\\d.]+ s to run a deferred task\\.$",
+    "reason": "another mod loading slowly on a busy PC; one of ours would be named"
+  },
+  {
+    "match": "^Empty height range: \\[25 absolute--8 absolute\\]$",
+    "reason": "Nature's Spirit's ore_stone_transition has its range the wrong way around; any other range is still reported"
+  }
+]

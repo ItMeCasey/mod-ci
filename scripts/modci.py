@@ -6,7 +6,7 @@ that hold a gradle.properties, so a new port is picked up without touching CI.
 
   modci.py plan build --before SHA --sha SHA [--targets T]     modules whose code changed (or explicit targets)
   modci.py plan release --tag v2026.12.1 [--targets T]         modules whose own mod_version equals the tag
-  modci.py selftest DIR                                        boot the module's headless self test
+  modci.py selftest DIR [--gates report|block]                 boot the module's headless self test and read its log (log_gate.py)
   modci.py jdks DIR CACHE                                      fetch the pinned JDKs a module needs (gradle/jdks.json) and report their paths
   modci.py jdk-update                                          rewrite gradle/jdks.json if Temurin has newer builds; prints what changed
   modci.py collect DIR OUT                                     copy the module's shippable jar to OUT under its release name
@@ -36,6 +36,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 LOADERS = {"fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge"}
 MODULE_NAME = re.compile(r"^(fabric|forge|neoforge)-(\d+(?:\.\d+)+)$")
 SINGLE_TARGET = re.compile(r"^(fabric|forge|neoforge)-(\d+(?:_\d+)+)$")
@@ -45,6 +47,11 @@ NO_BUILD_GITHUB = ("workflows/", "ISSUE_TEMPLATE/", "scripts/", "mod.json")
 NO_BUILD_FILES = {".gitignore", ".gitattributes", "LICENSE", ".mod-flow.json"}
 MODULE_NOISE = {"build", "run", "runs", "run-data", ".gradle", "logs", "crash-reports"}
 API = "https://minecraft.curseforge.com/api"
+
+
+def bash():
+    """The bash of the PATH. Windows would look in its own folder first and start WSL's."""
+    return shutil.which("bash") or "bash"
 
 
 def write_summary(text):
@@ -216,6 +223,64 @@ def changed_files(root, before, sha):
     return [line for line in out.stdout.splitlines() if line.strip()]
 
 
+RELEASE_TAG = re.compile(r"^v?(\d{4}\.\d+\.\d+)$")
+
+
+def left_out(root, version, head="HEAD"):
+    """Builds that a release of this version leaves behind: [(module, its version, why, changed source files)].
+    A build ships in the release whose tag equals its own version. One that keeps an older version while its source, shared folders
+    included, changed since that tag still has the old code for players. Changed dependencies and build files are not looked at."""
+    cfg = config(root)
+    mods = modules(root, cfg)
+    shared = shared_sources_map(root, mods)
+    tags = {}
+    for tag in subprocess.run(["git", "tag", "--list"], capture_output=True, text=True, cwd=root, check=True).stdout.split():
+        m = RELEASE_TAG.match(tag)
+        if m:
+            tags[m.group(1)] = tag
+    changes, out = {}, []
+    for m in mods:
+        own = mod_version(root, m["dir"], fallback_root="single" in cfg)
+        if own == version:
+            continue
+        if own not in tags:
+            out.append((m["name"], own, f"cannot tell: there is no tag for {own}", []))
+            continue
+        if own not in changes:
+            changes[own] = changed_files(root, tags[own], head)
+        if changes[own] is None:
+            out.append((m["name"], own, f"cannot tell: git could not compare with {tags[own]}", []))
+            continue
+        files = [f for f in changes[own] if re.search(r"(^|/)src/(?!test/|dev/)", f) and m["dir"] in modules_for(f, mods, cfg.get("subprojects", ()), shared)]
+        if files:
+            out.append((m["name"], own, f"its source changed since {tags[own]}", files))
+    return out
+
+
+def describe_left_out(rows):
+    groups = {}
+    for name, own, why, files in rows:
+        groups.setdefault((why, tuple(files)), []).append(name)
+    lines = []
+    for (why, files), names in groups.items():
+        lines.append(f"{', '.join(names)}: {why}" + (f" ({', '.join(files[:4])}{f' and {len(files) - 4} more' if len(files) > 4 else ''})" if files else ""))
+    return lines
+
+
+def left_out_command(root, args):
+    rows = left_out(root, args.version.removeprefix("v"))
+    if not rows:
+        print(f"every build with changed source is in {args.version}")
+        return
+    lines = describe_left_out(rows)
+    print(f"{len(rows)} build(s) are not in {args.version}, though they may need it:")
+    for line in lines:
+        print(f"::warning::Not in {args.version}: {line}" if os.environ.get("GITHUB_ACTIONS") else f"  {line}")
+    write_summary("### Not in this release\n" + "\n".join(f"- {x}" for x in lines) + "\n")
+    if args.block:
+        sys.exit(1)
+
+
 def mod_version(root, module, fallback_root=False):
     candidates = [root / module]
     if fallback_root and module != ".":
@@ -236,7 +301,10 @@ def mod_version(root, module, fallback_root=False):
 
 def shell(steps, cwd, extra_env):
     for step in steps:
-        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=cwd, env={**os.environ, **extra_env}, check=True)
+        step = step.replace("./gradlew ", os.environ["IMC_GRADLE"] + " ./gradlew ") if "IMC_GRADLE" in os.environ else step
+        if os.name == "nt":  # python3 is only a Microsoft Store placeholder there
+            step = re.sub(r"\bpython3 ", lambda _: f'"{Path(sys.executable).as_posix()}" ', step)
+        subprocess.run([bash(), "-euo", "pipefail", "-c", step], cwd=cwd, env={**os.environ, **extra_env}, check=True)
 
 
 def module_env(cfg, folder):
@@ -255,17 +323,22 @@ def build(root, args):
         target_task = cfg["single"].get("target_task")
         replacement = target_task.format(target=subproject, loader=loader, mc=mc) if target_task else f"releaseJar_{subproject}"
         tasks = [replacement if t == "buildReleaseJars" else t for t in raw_tasks]
-        command = ["bash", "./gradlew", f"-Ptarget={subproject}", *tasks, "--no-daemon"]
+        command = [bash(), "./gradlew", f"-Ptarget={subproject}", *tasks, "--no-daemon"]
     else:
         folder = root / args.dir
         tasks = cfg.get("single", {}).get("tasks") or cfg.get("tasks", ["build"])
-        command = ["bash", "./gradlew", *tasks, "--no-daemon"]
+        command = [bash(), "./gradlew", *tasks, "--no-daemon"]
     (folder / "gradlew").chmod(0o755)
-    if subprocess.run(command, cwd=folder).returncode != 0:
+    gradle_env = {**os.environ}
+    if cfg.get("maven") is not False and cfg.get("maven_javadoc", True) is not False:
+        gradle_env["IMC_BUILD_JAVADOC"] = "1"
+    if "maven_api" in cfg and cfg["maven_api"].get("package"):
+        gradle_env["IMC_API_PACKAGE"] = cfg["maven_api"]["package"]
+    if subprocess.run(command, cwd=folder, env=gradle_env).returncode != 0:
         # The loaders' servers sometimes refuse GitHub's runners for a minute.
         print("build failed, trying once more in 60s", flush=True)
         time.sleep(60)
-        if subprocess.run(command, cwd=folder).returncode != 0:
+        if subprocess.run(command, cwd=folder, env=gradle_env).returncode != 0:
             sys.exit(f"the build of {args.dir} failed twice")
     shell(cfg.get("after_build", []), root, env)
 
@@ -273,7 +346,7 @@ def build(root, args):
 def check(root, args):
     for step in config(root).get("checks", []):
         print(f"+ {step}", flush=True)
-        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=root, check=True)
+        subprocess.run([bash(), "-euo", "pipefail", "-c", step], cwd=root, check=True)
 
 
 def prebuild(root, args):
@@ -415,8 +488,8 @@ def selftest(root, args):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
     for step in cfg.get("before", []):
-        subprocess.run(["bash", "-euo", "pipefail", "-c", step], cwd=folder, check=True)
-    wrapper = [str(folder / "gradlew.bat")] if os.name == "nt" else ["bash", str(folder / "gradlew")]
+        subprocess.run([bash(), "-euo", "pipefail", "-c", step], cwd=folder, check=True)
+    wrapper = [str(folder / "gradlew.bat")] if os.name == "nt" else [bash(), str(folder / "gradlew")]
     command = wrapper + [cfg.get("task", "runServer"), "--no-daemon"] + cfg.get("args", [])
     env = {**os.environ, **cfg.get("env", {})}
     wanted = cfg.get("pass", "SELFTEST DONE failures=0")
@@ -425,6 +498,7 @@ def selftest(root, args):
         passed, timed_out, output = run_until(command, folder, env, wanted, timeout)
         if passed:
             print(f"SELF TEST PASSED {args.dir}")
+            read_log(root, args.dir, output, getattr(args, "gates", "report"))
             return
         # ForgeGradle downloads game assets before it starts the game, and Mojang's server sometimes times out.
         flaky = "Failed to get asset" in output or "SocketTimeoutException" in output
@@ -435,6 +509,21 @@ def selftest(root, args):
         if timed_out:
             sys.exit(f"self test for {args.dir} did not print '{wanted}' within {timeout}s")
         sys.exit(f"self test for {args.dir} ended without printing '{wanted}'")
+
+
+def read_log(root, module, output, mode):
+    """A passing self test only says its own checks passed; the log may still hold broken recipes, failed mixins or deprecations."""
+    import log_gate
+    found = log_gate.gate([output], root)
+    lines = log_gate.describe(found)
+    print(f"\nLOG GATE {module}: {len(found)} problem(s) nobody has explained")
+    print("\n".join(lines))
+    if found:
+        shown = "\n".join(lines[:60]) + ("\n..." if len(lines) > 60 else "")
+        write_summary(f"### Log of {module}: {len(found)} problem(s)\n```\n{shown}\n```")
+        if mode == "block":
+            sys.exit(f"the log of {module} is not clean")
+        print("report only: this does not fail the build yet")
 
 
 def run_until(command, folder, env, wanted, timeout, drain=5):
@@ -563,14 +652,34 @@ def collect(root, args):
         api_out = out.parent / (out.name + "-api")
         api_out.mkdir(exist_ok=True)
         shutil.copy(api[0], api_out / name)
+        api_sources = [p for p in libs.glob("*.jar")
+                       if version in p.name and (p.name.endswith("-api-sources.jar") or ("-api-" in p.name and p.name.endswith("-sources.jar")))]
+        if len(api_sources) == 1:
+            api_src_out = out.parent / (out.name + "-api-sources")
+            api_src_out.mkdir(exist_ok=True)
+            shutil.copy(api_sources[0], api_src_out / name)
+        api_javadoc = [p for p in libs.glob("*.jar")
+                       if version in p.name and (p.name.endswith("-api-javadoc.jar") or ("-api-" in p.name and p.name.endswith("-javadoc.jar")))]
+        if len(api_javadoc) == 1:
+            api_jd_out = out.parent / (out.name + "-api-javadoc")
+            api_jd_out.mkdir(exist_ok=True)
+            shutil.copy(api_javadoc[0], api_jd_out / name)
     if cfg.get("maven_sources") is True:
-        sources = [p for p in libs.glob("*-sources.jar") if version in p.name]
+        sources = [p for p in libs.glob("*-sources.jar")
+                   if version in p.name and not p.name.endswith("-api-sources.jar") and "-api-" not in p.name]
         if len(sources) == 1:
             sources_out = out.parent / (out.name + "-sources")
             sources_out.mkdir(exist_ok=True)
             shutil.copy(sources[0], sources_out / name)
         elif len(sources) > 1:
             sys.exit(f"expected at most one sources jar at version {version} in {libs}, found {[p.name for p in sources]}")
+    if cfg.get("maven_javadoc", True) is not False:
+        javadocs = [p for p in libs.glob("*-javadoc.jar")
+                    if version in p.name and not p.name.endswith("-api-javadoc.jar") and "-api-" not in p.name]
+        if len(javadocs) == 1:
+            jd_out = out.parent / (out.name + "-javadoc")
+            jd_out.mkdir(exist_ok=True)
+            shutil.copy(javadocs[0], jd_out / name)
     shell(cfg.get("after_collect", []), root, {**module_env(cfg, args.dir), "JAR": target.as_posix(), "VERSION": version})
 
 
@@ -893,7 +1002,7 @@ def publish(root, args):
     write_summary("\n".join(table))
 
 
-def maven_files(artifact, version, jar, sources=None):
+def maven_files(artifact, version, jar, sources=None, javadoc=None):
     name = f"{artifact}-{version}"
     pom = ('<?xml version="1.0" encoding="UTF-8"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
            '  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.itmecasey</groupId>\n'
@@ -902,8 +1011,10 @@ def maven_files(artifact, version, jar, sources=None):
     entries = [("jar", jar), ("pom", pom)]
     if sources is not None:
         entries.append(("sources.jar", sources))
+    if javadoc is not None:
+        entries.append(("javadoc.jar", javadoc))
     for ext, data in entries:
-        suffix = f"-{ext}" if ext == "sources.jar" else f".{ext}"
+        suffix = f"-{ext}" if ext in ("sources.jar", "javadoc.jar") else f".{ext}"
         files[f"{name}{suffix}"] = data
         files[f"{name}{suffix}.sha1"] = hashlib.sha1(data).hexdigest().encode()
         files[f"{name}{suffix}.md5"] = hashlib.md5(data).hexdigest().encode()
@@ -987,11 +1098,29 @@ def maven(root, args):
             summary_rows.append((jar.name, coord, "already on server (kept)"))
             continue
         sources_bytes = None
-        if not api and cfg.get("maven_sources") is True:
-            sources_path = Path(args.jars).parent / (Path(args.jars).name + "-sources") / jar.name
-            if sources_path.is_file():
-                sources_bytes = sources_path.read_bytes()
-        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes(), sources_bytes))
+        javadoc_bytes = None
+        base_dir = Path(args.jars)
+        if api:
+            api_src_path = base_dir.parent / (base_dir.name + "-sources") / jar.name
+            if api_src_path.is_file():
+                with zipfile.ZipFile(api_src_path) as z:
+                    outside_src = [n for n in z.namelist() if n.endswith(".java") and not n.startswith(api["package"])]
+                if outside_src:
+                    sys.exit(f"{artifact} sources jar must only hold .java files under {api['package']}, found {outside_src[:3]}")
+                sources_bytes = api_src_path.read_bytes()
+            api_jd_path = base_dir.parent / (base_dir.name + "-javadoc") / jar.name
+            if api_jd_path.is_file():
+                javadoc_bytes = api_jd_path.read_bytes()
+        else:
+            if cfg.get("maven_sources") is True:
+                sources_path = base_dir.parent / (base_dir.name + "-sources") / jar.name
+                if sources_path.is_file():
+                    sources_bytes = sources_path.read_bytes()
+            if cfg.get("maven_javadoc", True) is not False:
+                javadoc_path = base_dir.parent / (base_dir.name + "-javadoc") / jar.name
+                if javadoc_path.is_file():
+                    javadoc_bytes = javadoc_path.read_bytes()
+        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes(), sources_bytes, javadoc_bytes))
         if done.returncode != 0:
             sys.exit(f"  upload failed: {done.stderr.decode(errors='replace')[:300]}")
         print("  uploaded")
@@ -1024,6 +1153,7 @@ def main(argv=None):
     p.add_argument("dir")
     p = sub.add_parser("selftest")
     p.add_argument("dir")
+    p.add_argument("--gates", choices=["report", "block"], default="report")
     p = sub.add_parser("jdks")
     p.add_argument("dir")
     p.add_argument("cache")
@@ -1052,6 +1182,9 @@ def main(argv=None):
     p.add_argument("--version", required=True)
     p.add_argument("--targets", default="")
     p.add_argument("--prune", action="store_true")
+    p = sub.add_parser("left-out")
+    p.add_argument("--version", required=True)
+    p.add_argument("--block", action="store_true")
     p = sub.add_parser("jar-from")
     p.add_argument("jars")
     p.add_argument("--version", required=True)
@@ -1063,7 +1196,7 @@ def main(argv=None):
     p.add_argument("--release-type", default="release", choices=["alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "github-release": github_release, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
+    {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "left-out": left_out_command, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "github-release": github_release, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,11 @@ name: build
 on:
   workflow_call:
     inputs:
+      gates:
+        description: "Jar checks and the self test's log: report (print problems) or block (fail the build)"
+        type: string
+        default: report
+        required: false
       ci_ref:
         description: The mod-ci tag the caller pins (same as the tag after @ in its `uses`)
         type: string
@@ -111,7 +116,7 @@ jobs:
       - name: Plugins and libraries come from our Maven, never Maven Central
         run: |
           mkdir -p ~/.gradle/init.d
-          cp .mod-ci/gradle/mirror.init.gradle ~/.gradle/init.d/
+          cp .mod-ci/gradle/mirror.init.gradle .mod-ci/gradle/javadoc.init.gradle ~/.gradle/init.d/
           bash .mod-ci/scripts/block_central.sh
           # Some loaders launch or compile with another JDK than the one Gradle runs on; the runner has them all.
           echo "org.gradle.java.installations.fromEnv=JAVA_HOME_8_X64,JAVA_HOME_11_X64,JAVA_HOME_17_X64,JAVA_HOME_21_X64,JAVA_HOME_25_X64" >> ~/.gradle/gradle.properties
@@ -121,8 +126,10 @@ jobs:
         run: python3 -I .mod-ci/scripts/modci.py build "${{ matrix.dir }}"
       - name: Collect the jar
         run: python3 -I .mod-ci/scripts/modci.py collect "${{ matrix.dir }}" dist
-      - name: Headless self test
-        run: python3 -I .mod-ci/scripts/modci.py selftest "${{ matrix.dir }}"
+      - name: Jar checks (recipes, models, sided code, mixins)
+        run: python3 -I .mod-ci/scripts/mod_lint.py dist/*.jar --root . --mode "${{ inputs.gates }}"
+      - name: Headless self test, and its log
+        run: python3 -I .mod-ci/scripts/modci.py selftest "${{ matrix.dir }}" --gates "${{ inputs.gates }}"
       - if: always() && matrix.loader == 'forge'
         name: Clean unauthenticated droplet entries from Mavenizer cache
         run: rm -rf ~/.gradle/caches/minecraftforge/forgegradle/mavenizer/caches/maven/ItMeCasey*

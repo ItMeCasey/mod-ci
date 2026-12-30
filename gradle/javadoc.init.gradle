@@ -1,0 +1,82 @@
+// Configures UTF-8 Javadoc across all modules and produces -javadoc.jar (plus -api-sources.jar and
+// -api-javadoc.jar strictly scoped to IMC_API_PACKAGE whenever maven_api is configured in mod.json).
+import org.gradle.api.file.DuplicatesStrategy
+import org.gradle.api.tasks.bundling.Jar
+import org.gradle.api.tasks.javadoc.Javadoc
+import org.gradle.external.javadoc.StandardJavadocDocletOptions
+
+def buildJavadoc = System.getenv('IMC_BUILD_JAVADOC') == '1'
+def rawApiPkg = System.getenv('IMC_API_PACKAGE') ?: ''
+def apiPkg = rawApiPkg ? rawApiPkg.replace('\\', '/').replaceAll('^/+|/+$', '') + '/' : ''
+
+allprojects { p ->
+    p.plugins.withId('java') {
+        p.tasks.withType(Javadoc).configureEach { jd ->
+            jd.options.encoding = 'UTF-8'
+            // Mixins and optional viewer stubs may not resolve every @link tag; never fail a release on doclint.
+            jd.failOnError = false
+            if (jd.options instanceof StandardJavadocDocletOptions) {
+                def std = (StandardJavadocDocletOptions) jd.options
+                std.charSet = 'UTF-8'
+                std.docEncoding = 'UTF-8'
+                std.addStringOption('Xdoclint:none', '-quiet')
+            }
+        }
+
+        p.afterEvaluate {
+            def sourceSets = p.extensions.findByName('sourceSets')
+            def mainSet = sourceSets?.findByName('main')
+            if (mainSet == null) return
+
+            if (p.tasks.findByName('javadocJar') == null && p.tasks.findByName('javadoc') != null) {
+                p.tasks.register('javadocJar', Jar) {
+                    archiveClassifier.set('javadoc')
+                    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                    from(p.tasks.named('javadoc'))
+                }
+            }
+            if (buildJavadoc && p.tasks.findByName('javadocJar') != null && p.tasks.findByName('assemble') != null) {
+                p.tasks.named('assemble').configure { dependsOn('javadocJar') }
+            }
+
+            if (apiPkg) {
+                def apiSet = sourceSets.findByName('api')
+                if (p.tasks.findByName('apiSourcesJar') == null) {
+                    p.tasks.register('apiSourcesJar', Jar) {
+                        archiveClassifier.set('api-sources')
+                        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                        if (apiSet != null) {
+                            from(apiSet.allSource) { include "${apiPkg}**" }
+                        }
+                        from(mainSet.allSource) { include "${apiPkg}**" }
+                    }
+                }
+                if (p.tasks.findByName('apiJavadoc') == null) {
+                    p.tasks.register('apiJavadoc', Javadoc) {
+                        destinationDir = p.layout.buildDirectory.dir('docs/apiJavadoc').get().asFile
+                        if (apiSet != null) {
+                            source(apiSet.allJava)
+                            classpath = apiSet.compileClasspath + mainSet.compileClasspath
+                        } else {
+                            classpath = mainSet.compileClasspath
+                        }
+                        source(mainSet.allJava)
+                        include "${apiPkg}**/*.java"
+                    }
+                }
+                if (p.tasks.findByName('apiJavadocJar') == null) {
+                    p.tasks.register('apiJavadocJar', Jar) {
+                        archiveClassifier.set('api-javadoc')
+                        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                        from(p.tasks.named('apiJavadoc'))
+                    }
+                }
+                if (p.tasks.findByName('assemble') != null) {
+                    p.tasks.named('assemble').configure {
+                        dependsOn('apiSourcesJar', 'apiJavadocJar')
+                    }
+                }
+            }
+        }
+    }
+}
