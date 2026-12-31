@@ -34,6 +34,7 @@ def entries(text):
     current = None
     for raw in text.splitlines():
         line = ANSI.sub("", raw).rstrip()
+        line = re.sub(r"^(?:>\s+)+(?=\[[^\]]*\d:\d\d)", "", line)
         m = LINE.match(line)
         if m:
             if current:
