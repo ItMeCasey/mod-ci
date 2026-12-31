@@ -66,9 +66,9 @@ allprojects { p ->
                         if (apiSet != null) {
                             dependsOn(apiSet.compileJavaTaskName)
                             source(apiSet.allJava)
-                            classpath = apiSet.compileClasspath + mainSet.compileClasspath
+                            classpath = apiSet.compileClasspath + mainSet.compileClasspath + mainSet.output.classesDirs
                         } else {
-                            classpath = mainSet.compileClasspath
+                            classpath = mainSet.compileClasspath + mainSet.output.classesDirs
                         }
                         source(mainSet.allJava)
                         include "${apiPkg}**/*.java"
