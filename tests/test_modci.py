@@ -670,6 +670,66 @@ class SingleTargetsAndFilters(unittest.TestCase):
                 else:
                     modci.os.environ.pop("GITHUB_STEP_SUMMARY", None)
 
+    def test_release_type_auto_first_vs_subsequent(self):
+        real = modci.gh
+        try:
+            # First upload (no prior releases) -> beta / prerelease
+            modci.gh = lambda *a: subprocess.CompletedProcess([], 0, json.dumps([]), "")
+            self.assertEqual(modci.resolve_release_type("auto", "v2026.12.1"), "beta")
+
+            # Only the current tag exists -> still first upload -> beta / prerelease
+            modci.gh = lambda *a: subprocess.CompletedProcess([], 0, json.dumps([{"tagName": "v2026.12.1"}]), "")
+            self.assertEqual(modci.resolve_release_type("auto", "v2026.12.1"), "beta")
+
+            # A prior release exists -> release / latest
+            modci.gh = lambda *a: subprocess.CompletedProcess([], 0, json.dumps([{"tagName": "v2026.12.1"}]), "")
+            self.assertEqual(modci.resolve_release_type("auto", "v2026.12.2"), "release")
+
+            # Explicit override always wins
+            self.assertEqual(modci.resolve_release_type("alpha", "v2026.12.2"), "alpha")
+            self.assertEqual(modci.resolve_release_type("beta", "v2026.12.2"), "beta")
+            self.assertEqual(modci.resolve_release_type("release", "v2026.12.1"), "release")
+        finally:
+            modci.gh = real
+
+    def test_github_release_prerelease_vs_latest(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".github").mkdir()
+            (root / ".github/mod.json").write_text(json.dumps({"id": "demo", "name": "Demo", "curseforge": {"project_id": 1}}))
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "demo-neoforge-mc26.3-2026.12.2.jar").write_bytes(b"jar")
+            notes = root / "notes.md"
+            notes.write_text("notes\n")
+            real = modci.gh
+            try:
+                def run_create(existing_releases, req_type):
+                    calls = []
+                    def fake_gh(*args):
+                        calls.append(args)
+                        if args[:2] == ("release", "list"):
+                            return subprocess.CompletedProcess([], 0, json.dumps(existing_releases), "")
+                        if args[:2] == ("release", "view"):
+                            return subprocess.CompletedProcess([], 1, "", "release not found")
+                        return subprocess.CompletedProcess([], 0, "", "")
+                    modci.gh = fake_gh
+                    modci.github_release(root, argparse.Namespace(
+                        jars=str(dist), version="2026.12.2", notes=str(notes),
+                        tag="v2026.12.2", clobber=False, release_type=req_type
+                    ))
+                    return [c for c in calls if c[:2] == ("release", "create")][0]
+
+                first = run_create([], "auto")
+                self.assertIn("--prerelease", first)
+                self.assertNotIn("--latest", first)
+
+                second = run_create([{"tagName": "v2026.12.1"}], "auto")
+                self.assertIn("--latest", second)
+                self.assertNotIn("--prerelease", second)
+            finally:
+                modci.gh = real
+
 
 if __name__ == "__main__":
     unittest.main()

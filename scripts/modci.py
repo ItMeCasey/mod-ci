@@ -893,9 +893,31 @@ def resolve_release_tag(version, explicit_tag=""):
     return f"v{version}"
 
 
+def resolve_release_type(requested, tag):
+    """Determine the effective release type ('alpha', 'beta', or 'release').
+
+    When requested is 'auto' (or empty), the very first release for a repository
+    (no other GitHub releases exist) ships as 'beta' (GitHub prerelease), and every
+    subsequent release ships as 'release' (GitHub Latest).
+    """
+    req = (requested or "auto").strip().lower()
+    if req in ("alpha", "beta", "release"):
+        return req
+    out = gh("release", "list", "--limit", "5", "--json", "tagName")
+    if out.returncode != 0:
+        return "beta"
+    try:
+        items = json.loads(out.stdout or "[]")
+    except ValueError:
+        return "beta"
+    prior = [r for r in items if isinstance(r, dict) and r.get("tagName") and r.get("tagName") != tag]
+    return "release" if prior else "beta"
+
+
 def github_release(root, args):
     cfg = config(root)
     tag = resolve_release_tag(args.version, args.tag)
+    effective_type = resolve_release_type(getattr(args, "release_type", "auto"), tag)
     jars = sorted(Path(args.jars).glob("*.jar"))
     if not jars:
         sys.exit("there are no jars for the GitHub release")
@@ -904,12 +926,14 @@ def github_release(root, args):
     if view.returncode != 0:
         if "release not found" not in view.stderr.lower():
             sys.exit(f"could not read GitHub release {tag}: {view.stderr.strip()}")
-        created = gh("release", "create", tag, *[str(j) for j in jars], "--title", f"{cfg['name']} {args.version}", "--notes-file", args.notes, "--prerelease")
+        flag = "--latest" if effective_type == "release" else "--prerelease"
+        created = gh("release", "create", tag, *[str(j) for j in jars], "--title", f"{cfg['name']} {args.version}", "--notes-file", args.notes, flag)
         if created.returncode != 0:
             sys.exit(f"could not create GitHub release {tag}: {created.stderr.strip()}")
+        label = "created (latest)" if flag == "--latest" else "created (prerelease)"
         for j in jars:
-            print(f"created {tag}: {j.name}")
-            statuses.append((j.name, f"{j.stat().st_size // 1024} KiB", "created"))
+            print(f"{label} {tag}: {j.name}")
+            statuses.append((j.name, f"{j.stat().st_size // 1024} KiB", label))
     else:
         existing = {a["name"] for a in json.loads(view.stdout).get("assets", [])}
         if args.clobber:
@@ -939,6 +963,7 @@ def github_release(root, args):
     if out_file:
         with open(out_file, "a", encoding="utf-8") as fh:
             fh.write(f"tag={tag}\n")
+            fh.write(f"release_type={effective_type}\n")
 
 
 def publish(root, args):
@@ -966,9 +991,10 @@ def publish(root, args):
             summary_rows.append((jar.name, meta["displayName"], "skipped (already_uploaded)"))
     items = [(jar, meta) for jar, meta in items if jar.name not in done]
     changelog = Path(args.changelog).read_text(encoding="utf-8")
+    effective_type = resolve_release_type(args.release_type, args.record or f"v{args.version}")
     for jar, meta in items:
-        meta.update(changelog=changelog, releaseType=args.release_type)
-        print(f"{meta['displayName']}: {jar.name} ({jar.stat().st_size // 1024} KiB) ids {meta['gameVersions']} {meta.get('relations', '')} {args.release_type}")
+        meta.update(changelog=changelog, releaseType=effective_type)
+        print(f"{meta['displayName']}: {jar.name} ({jar.stat().st_size // 1024} KiB) ids {meta['gameVersions']} {meta.get('relations', '')} {effective_type}")
     if args.dry_run:
         for jar, meta in items:
             summary_rows.append((jar.name, meta["displayName"], "dry run"))
@@ -1166,6 +1192,7 @@ def main(argv=None):
     p.add_argument("--version", required=True)
     p.add_argument("--notes", required=True)
     p.add_argument("--tag", default="")
+    p.add_argument("--release-type", default="auto", choices=["auto", "alpha", "beta", "release"])
     p.add_argument("--clobber", action="store_true")
     p = sub.add_parser("maven-preflight")
     p.add_argument("--dry-run", action="store_true")
@@ -1193,7 +1220,7 @@ def main(argv=None):
     p.add_argument("jars")
     p.add_argument("--version", required=True)
     p.add_argument("--changelog", required=True)
-    p.add_argument("--release-type", default="release", choices=["alpha", "beta", "release"])
+    p.add_argument("--release-type", default="auto", choices=["auto", "alpha", "beta", "release"])
     p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     {"build": build, "notes": notes, "check": check, "prebuild": prebuild, "plan": plan, "left-out": left_out_command, "selftest": selftest, "jdks": jdks, "jdk-update": jdk_update, "collect": collect, "github-release": github_release, "maven-preflight": maven_preflight, "maven": maven, "publish": publish, "jar-from": jar_from, "preflight": preflight, "verify": verify}[args.command](args.root.resolve(), args)

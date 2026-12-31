@@ -1,5 +1,5 @@
 # Shared release for ItMeCasey Studios mods. A v<version> tag builds and self-tests the modules whose mod_version equals the tag,
-# publishes a GitHub prerelease and uploads one jar per loader and Minecraft version to CurseForge as beta. The CurseForge
+# publishes a GitHub release (Latest after the first release; prerelease on the first upload) and uploads one jar per loader and Minecraft version to CurseForge (Release after the first release; Beta on the first upload). The CurseForge
 # ids are resolved before anything is built. from_release uploads the jars of an existing GitHub release without building.
 name: release
 on:
@@ -16,7 +16,7 @@ on:
         required: true
       release_type:
         type: string
-        default: beta
+        default: auto
       publish:
         description: Upload to CurseForge on a manual run
         type: boolean
@@ -264,15 +264,16 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: python3 -I .mod-ci/scripts/modci.py notes --version "$VERSION" --out "$RUNNER_TEMP/notes.md"
-      - name: GitHub prerelease
+      - name: GitHub release
         id: gh_release
         if: (github.ref_type == 'tag' || inputs.publish) && !inputs.dry_run && inputs.from_release == ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           TAG: ${{ (github.ref_type == 'tag' && github.ref_name) || '' }}
+          TYPE: ${{ inputs.release_type || 'auto' }}
           CLOBBER: ${{ inputs.targets != '' && '--clobber' || '' }}
-        run: python3 -I .mod-ci/scripts/modci.py github-release dist --version "$VERSION" --notes "$RUNNER_TEMP/notes.md" --tag "$TAG" $CLOBBER
+        run: python3 -I .mod-ci/scripts/modci.py github-release dist --version "$VERSION" --notes "$RUNNER_TEMP/notes.md" --tag "$TAG" --release-type "$TYPE" $CLOBBER
       - name: Our Maven
         if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
         env:
@@ -307,6 +308,6 @@ jobs:
           TAG: ${{ inputs.from_release || steps.gh_release.outputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('v{0}', needs.plan.outputs.version) }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           VERSION: ${{ needs.plan.outputs.version }}
-          TYPE: ${{ inputs.release_type || 'beta' }}
+          TYPE: ${{ steps.gh_release.outputs.release_type || inputs.release_type || 'auto' }}
           DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: python3 -I .mod-ci/scripts/modci.py publish dist --version "$VERSION" --changelog "$RUNNER_TEMP/notes.md" --release-type "$TYPE" --record "$TAG" $DRY
