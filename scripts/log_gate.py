@@ -25,7 +25,7 @@ CRASH = re.compile(r"---- Minecraft Crash Report ----|Crash report saved to|has 
 DEPRECATED = re.compile(r"deprecat", re.I)
 STUDIO = ("com.itmecasey", "com/itmecasey", "net.drakma", "com.barelytethered")
 # Every mod id of ours, so a problem another of our mods causes in this run is not taken for noise.
-OURS = re.compile(r"(?<![a-z0-9_])(aeroflux|anvil(?=[.:])|arc(armor|driller|effects|_?energy|farming|rifle|weapons|tools|translocators)|barely[a-z]+|bei(?=[.:/])|controlf|emberfall|"
+OURS = re.compile(r"(?<![a-z0-9_])(aeroflux|(?<!\.)anvil(?=[.:])|arc(armor|driller|effects|_?energy|farming|rifle|weapons|tools|translocators)|barely[a-z]+|bei(?=[.:/])|controlf|emberfall|"
                   r"heirloom[a-z]+|hollowcrust|kitted(out)?|modjs|orangepeel|primamateria|slabanything|smootherfont|smwti|techlights|thorough[a-z]+|torchesremastered|voidfactoryidle|skyblock_?resources)")
 
 

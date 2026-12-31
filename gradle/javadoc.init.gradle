@@ -45,7 +45,12 @@ allprojects { p ->
                     p.tasks.register('apiSourcesJar', Jar) {
                         archiveClassifier.set('api-sources')
                         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+                        dependsOn(mainSet.compileJavaTaskName)
+                        if (p.tasks.findByName('patchCommon') != null) {
+                            dependsOn('patchCommon')
+                        }
                         if (apiSet != null) {
+                            dependsOn(apiSet.compileJavaTaskName)
                             from(apiSet.allSource) { include "${apiPkg}**" }
                         }
                         from(mainSet.allSource) { include "${apiPkg}**" }
@@ -54,7 +59,12 @@ allprojects { p ->
                 if (p.tasks.findByName('apiJavadoc') == null) {
                     p.tasks.register('apiJavadoc', Javadoc) {
                         destinationDir = p.layout.buildDirectory.dir('docs/apiJavadoc').get().asFile
+                        dependsOn(mainSet.compileJavaTaskName)
+                        if (p.tasks.findByName('patchCommon') != null) {
+                            dependsOn('patchCommon')
+                        }
                         if (apiSet != null) {
+                            dependsOn(apiSet.compileJavaTaskName)
                             source(apiSet.allJava)
                             classpath = apiSet.compileClasspath + mainSet.compileClasspath
                         } else {

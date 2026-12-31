@@ -332,7 +332,7 @@ def build(root, args):
     gradle_env = {**os.environ}
     if cfg.get("maven") is not False and cfg.get("maven_javadoc", True) is not False:
         gradle_env["IMC_BUILD_JAVADOC"] = "1"
-    if "maven_api" in cfg and cfg["maven_api"].get("package"):
+    if isinstance(cfg.get("maven_api"), dict) and cfg["maven_api"].get("package"):
         gradle_env["IMC_API_PACKAGE"] = cfg["maven_api"]["package"]
     if subprocess.run(command, cwd=folder, env=gradle_env).returncode != 0:
         # The loaders' servers sometimes refuse GitHub's runners for a minute.
@@ -642,7 +642,7 @@ def collect(root, args):
     strip_jar(cfg, target)
     check_contents(cfg, target)
     print(target)
-    if "maven_api" in cfg:
+    if isinstance(cfg.get("maven_api"), dict):
         non_api = re.compile(r"-(sources|dev|javadoc|slim|dev-shadow)\.jar$")
         api = [p for p in libs.glob("*.jar")
                if (p.name.endswith("-api.jar") or "-api-" in p.name)
@@ -1038,7 +1038,7 @@ def maven_artifacts(cfg):
     if cfg.get("maven") is False:
         return []
     arts = [cfg.get("maven", {}).get("artifact", cfg["id"])]
-    if "maven_api" in cfg:
+    if isinstance(cfg.get("maven_api"), dict):
         arts.append(cfg["maven_api"]["artifact"])
     return arts
 
