@@ -29,6 +29,10 @@ on:
         description: Tag of an existing GitHub release whose jars are uploaded as they are, without building
         type: string
         default: ''
+      from_run:
+        description: Workflow run ID whose already-built jar/api artifacts are published as they are, without building
+        type: string
+        default: ''
       targets:
         description: Optional comma-separated loaders or targets to build/release (e.g. forge-26.3 or forge)
         type: string
@@ -50,13 +54,13 @@ jobs:
           ref: ${{ inputs.ci_ref }}
           path: .mod-ci
       - name: The mod's own checks
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         run: python3 -I .mod-ci/scripts/modci.py check
       - name: Maven dependency lint
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         run: python3 -I .mod-ci/scripts/maven_lint.py
       - name: Asset lint
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         run: python3 -I .mod-ci/scripts/asset_lint.py
       - id: plan
         env:
@@ -64,21 +68,21 @@ jobs:
           TARGETS: ${{ inputs.targets }}
         run: python3 -I .mod-ci/scripts/modci.py plan release --tag "$TAG" --targets "$TARGETS"
       - name: Builds this release leaves out
-        if: inputs.from_release == '' && steps.plan.outputs.version != ''
+        if: inputs.from_release == '' && inputs.from_run == '' && steps.plan.outputs.version != ''
         env:
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
           git fetch --quiet --tags --force $(test -f "$(git rev-parse --git-dir)/shallow" && echo --unshallow) origin
           python3 -I .mod-ci/scripts/modci.py left-out --version "$VERSION"
       - name: CurseForge knows every build of this release
-        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != '' || inputs.from_run != ''
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           VERSION: ${{ steps.plan.outputs.version }}
           TARGETS: ${{ inputs.targets }}
         run: python3 -I .mod-ci/scripts/modci.py preflight --version "$VERSION" --targets "$TARGETS"
       - name: Our Maven is ready
-        if: (github.ref_type == 'tag' || inputs.publish || inputs.from_release != '') && !inputs.dry_run
+        if: (github.ref_type == 'tag' || inputs.publish || inputs.from_release != '' || inputs.from_run != '') && !inputs.dry_run
         env:
           MAVEN_SSH_KEY: ${{ secrets.MAVEN_SSH_KEY }}
           MAVEN_SSH_TARGET: ${{ secrets.MAVEN_SSH_TARGET }}
@@ -95,7 +99,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     needs: plan
-    if: ${{ !inputs.dry_run && inputs.from_release == '' }}
+    if: ${{ !inputs.dry_run && inputs.from_release == '' && inputs.from_run == '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
@@ -198,7 +202,7 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || inputs.from_release != '') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build.result == 'success' || inputs.from_release != '' || inputs.from_run != '') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -220,38 +224,63 @@ jobs:
         run: |
           gh release download "$FROM" --pattern '*.jar' --dir dist
           python3 -I .mod-ci/scripts/modci.py verify dist --version "$VERSION" --targets "$TARGETS" --prune
+      - name: The jars of the previous workflow run
+        if: inputs.from_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.from_run }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/from-run"
+          rm -rf "$tmp" && mkdir -p "$tmp" dist dist-sources dist-javadoc dist-api dist-api-sources dist-api-javadoc
+          gh run download "$RUN_ID" --dir "$tmp"
+          copy_prefix() {
+            local prefix="$1" dest="$2"
+            for d in "$tmp"/${prefix}-*; do
+              [ -d "$d" ] && cp -f "$d"/*.jar "$dest"/ 2>/dev/null || true
+            done
+          }
+          copy_prefix jar dist
+          copy_prefix sources dist-sources
+          copy_prefix javadoc dist-javadoc
+          copy_prefix apijar dist-api
+          copy_prefix apisrc dist-api-sources
+          copy_prefix apidoc dist-api-javadoc
+          python3 -I .mod-ci/scripts/modci.py verify dist --version "$VERSION" --targets "$TARGETS" --prune
       - uses: actions/download-artifact@v5
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         with:
           pattern: jar-*
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v5
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         with:
           pattern: sources-*
           path: dist-sources
           merge-multiple: true
       - uses: actions/download-artifact@v5
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         with:
           pattern: javadoc-*
           path: dist-javadoc
           merge-multiple: true
       - uses: actions/download-artifact@v5
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         with:
           pattern: apijar-*
           path: dist-api
           merge-multiple: true
       - uses: actions/download-artifact@v5
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         with:
           pattern: apisrc-*
           path: dist-api-sources
           merge-multiple: true
       - uses: actions/download-artifact@v5
-        if: inputs.from_release == ''
+        if: inputs.from_release == '' && inputs.from_run == ''
         with:
           pattern: apidoc-*
           path: dist-api-javadoc
@@ -275,7 +304,7 @@ jobs:
           CLOBBER: ${{ inputs.targets != '' && '--clobber' || '' }}
         run: python3 -I .mod-ci/scripts/modci.py github-release dist --version "$VERSION" --notes "$RUNNER_TEMP/notes.md" --tag "$TAG" --release-type "$TYPE" $CLOBBER
       - name: Our Maven
-        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != '' || inputs.from_run != ''
         env:
           MAVEN_SSH_KEY: ${{ secrets.MAVEN_SSH_KEY }}
           MAVEN_SSH_TARGET: ${{ secrets.MAVEN_SSH_TARGET }}
@@ -302,7 +331,7 @@ jobs:
             python3 -I .mod-ci/scripts/modci.py maven dist-api --api --version "$VERSION" $DRY
           fi
       - name: CurseForge
-        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != ''
+        if: github.ref_type == 'tag' || inputs.publish || inputs.dry_run || inputs.from_release != '' || inputs.from_run != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.from_release || steps.gh_release.outputs.tag || (github.ref_type == 'tag' && github.ref_name) || format('v{0}', needs.plan.outputs.version) }}

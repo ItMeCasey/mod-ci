@@ -21,12 +21,17 @@ on:
         description: 'Upload the jars of this existing release tag without building (for example v2026.12.2)'
         type: string
         default: ''
+      from_run:
+        description: 'Publish the already-built jar/api artifacts from this workflow run ID without rebuilding'
+        type: string
+        default: ''
       targets:
         description: 'Optional comma-separated loaders or targets to build/release (e.g. forge-26.3 or forge)'
         type: string
         default: ''
 permissions:
   contents: write
+  actions: read
 jobs:
   ci:
     uses: ItMeCasey/mod-ci/.github/workflows/release.yml@@CI_REF@
@@ -36,5 +41,6 @@ jobs:
       publish: ${{ inputs.publish || false }}
       dry_run: ${{ inputs.dry_run || false }}
       from_release: ${{ inputs.from_release || '' }}
+      from_run: ${{ inputs.from_run || '' }}
       targets: ${{ inputs.targets || '' }}
     secrets: inherit
