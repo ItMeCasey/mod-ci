@@ -1028,11 +1028,29 @@ def publish(root, args):
     write_summary("\n".join(table))
 
 
-def maven_files(artifact, version, jar, sources=None, javadoc=None):
+def maven_dependencies(cfg, build_file):
+    """The libraries named in "maven_dependencies" that this module bundles, at the version its build.gradle includes."""
+    wanted = cfg.get("maven_dependencies", [])
+    if not wanted or not build_file.is_file():
+        return []
+    text = build_file.read_text(encoding="utf-8")
+    found = []
+    for library in wanted:
+        m = re.search(rf"""^\s*include[\s(]+["']{re.escape(library)}:([^"':]+)["']""", text, re.MULTILINE)
+        if m:
+            found.append((*library.split(":"), m.group(1)))
+    return found
+
+
+def maven_files(artifact, version, jar, sources=None, javadoc=None, dependencies=()):
     name = f"{artifact}-{version}"
+    listed = "".join(f"    <dependency>\n      <groupId>{g}</groupId>\n      <artifactId>{a}</artifactId>\n"
+                     f"      <version>{v}</version>\n      <scope>compile</scope>\n    </dependency>\n" for g, a, v in dependencies)
+    if listed:
+        listed = f"  <dependencies>\n{listed}  </dependencies>\n"
     pom = ('<?xml version="1.0" encoding="UTF-8"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
            '  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.itmecasey</groupId>\n'
-           f'  <artifactId>{artifact}</artifactId>\n  <version>{version}</version>\n</project>\n').encode()
+           f'  <artifactId>{artifact}</artifactId>\n  <version>{version}</version>\n{listed}</project>\n').encode()
     files = {}
     entries = [("jar", jar), ("pom", pom)]
     if sources is not None:
@@ -1146,7 +1164,8 @@ def maven(root, args):
                 javadoc_path = base_dir.parent / (base_dir.name + "-javadoc") / jar.name
                 if javadoc_path.is_file():
                     javadoc_bytes = javadoc_path.read_bytes()
-        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes(), sources_bytes, javadoc_bytes))
+        dependencies = [] if api else maven_dependencies(cfg, root / f"{m.group(1)}-{m.group(2)}" / "build.gradle")
+        done = ssh(f"put {artifact} {version}", maven_files(artifact, version, jar.read_bytes(), sources_bytes, javadoc_bytes, dependencies))
         if done.returncode != 0:
             sys.exit(f"  upload failed: {done.stderr.decode(errors='replace')[:300]}")
         print("  uploaded")

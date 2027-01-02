@@ -265,6 +265,21 @@ class Repo(unittest.TestCase):
             modci.ssh = real
         self.assertEqual(calls, ["exists demo 26.3-neoforge-2026.12.2", "put demo 26.3-neoforge-2026.12.2"])
 
+    def test_maven_pom_lists_the_bundled_libraries(self):
+        build = self.root / "build.gradle"
+        build.write_text('dependencies {\n    modImplementation "teamreborn:energy:4.1.0"\n    include "teamreborn:energy:4.1.0"\n}\n')
+        cfg = {"maven_dependencies": ["teamreborn:energy"]}
+        found = modci.maven_dependencies(cfg, build)
+        self.assertEqual(found, [("teamreborn", "energy", "4.1.0")])
+        self.assertEqual(modci.maven_dependencies({}, build), [])
+        build.write_text('dependencies {\n    modImplementation "teamreborn:energy:4.1.0"\n}\n')
+        self.assertEqual(modci.maven_dependencies(cfg, build), [])
+        tar = tarfile.open(fileobj=io.BytesIO(modci.maven_files("demo", "1", b"jar", dependencies=found)))
+        pom = tar.extractfile("demo-1.pom").read().decode()
+        self.assertIn("<artifactId>energy</artifactId>\n      <version>4.1.0</version>", pom)
+        bare = tarfile.open(fileobj=io.BytesIO(modci.maven_files("demo", "1", b"jar"))).extractfile("demo-1.pom").read()
+        self.assertNotIn(b"<dependencies>", bare)
+
     def jar_from_dist(self):
         path = self.root / ".github/mod.json"
         cfg = json.loads(path.read_text())
